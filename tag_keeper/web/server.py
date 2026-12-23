@@ -23,6 +23,7 @@ import json
 import logging
 import os
 import re
+import socket
 import sqlite3
 import threading
 import unicodedata
@@ -107,6 +108,10 @@ from tag_keeper.web.files import (
 )
 
 log = logging.getLogger(__name__)
+
+# 受け付けるリクエストの本体の大きさの上限（バイト）。bottle の既定（100KB）では、大きなプランの除外の一覧
+# （数千件のパス）を受け取れない
+bottle.BaseRequest.MEMFILE_MAX = 32 * 1024 * 1024
 
 STATIC_DIR = Path(__file__).parent / "static"
 _PLAN_ID = re.compile(r"[\w.-]+")
@@ -245,7 +250,11 @@ def create_app(
         )
 
     def body() -> dict[str, Any]:
-        data = bottle.request.json
+        try:
+            data = bottle.request.json
+        except bottle.HTTPError as e:
+            # 大きすぎる・JSON でない。bottle の既定は HTML のページなので、画面に出せる形にする
+            raise fail(e.status_code, f"リクエストを読めません（{e.status_line}）") from e
         return data if isinstance(data, dict) else {}
 
     def open_db() -> sqlite3.Connection:
@@ -278,7 +287,7 @@ def create_app(
             return default
         try:
             return int(value)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             raise fail(400, f"{name} は整数にしてください: {value!r}") from None
 
     def ensure_idle() -> None:
@@ -921,13 +930,14 @@ def create_app(
         config = settings.config()
         rc = root_config(config, str(data.get("root", "")))
         paths = [clean_relpath(str(p)) for p in data.get("paths") or []]
+        store = settings.tags(config)
+        name = str(data.get("name", ""))
+        # 外すだけなら、もう無いファイルのものも外せる（タグと同じ）
+        if data.get("op") == "remove" or data.get("value") is None:
+            return {"changed": store.unset_attr(rc.name, paths, name)}
         for rel in paths:
             if not resolve_within(rc.path, rel).exists():
                 raise fail(404, f"ありません: {rel}")
-        store = settings.tags(config)
-        name = str(data.get("name", ""))
-        if data.get("op") == "remove" or data.get("value") is None:
-            return {"changed": store.unset_attr(rc.name, paths, name)}
         return {"changed": store.set_attr(rc.name, paths, name, data.get("value"))}
 
     @app.route("/api/relink/<root>")
@@ -1333,9 +1343,11 @@ def create_app(
         config = settings.config()
         rc = root_config(config, str(data.get("root", "")))
         paths = [clean_relpath(str(p)) for p in data.get("paths") or []]
-        for rel in paths:
-            if not resolve_within(rc.path, rel).exists():
-                raise fail(404, f"ありません: {rel}")
+        # 外すだけなら、もう無いファイルのものも外せるようにする（ツールの外で消したもののタグを片付けるため）
+        if data.get("op") != "remove":
+            for rel in paths:
+                if not resolve_within(rc.path, rel).exists():
+                    raise fail(404, f"ありません: {rel}")
         store = settings.tags(config)
         if data.get("op") == "remove":
             n = store.remove(rc.name, paths, str(data.get("tag", "")))
@@ -1707,9 +1719,12 @@ def create_app(
             if not raw:
                 return None
             try:
-                return int(float(raw))
-            except ValueError:
+                n = int(float(raw))
+            except (ValueError, OverflowError):
                 raise fail(400, f"{key} は数で指定してください") from None
+            if abs(n) >= 1 << 63:
+                raise fail(400, f"{key} が大きすぎます")  # SQLite の整数に収まらない
+            return n
 
         limit = number("limit") or 500
         limit = max(1, min(limit, 5000))
@@ -1944,9 +1959,10 @@ def create_app(
                 raise fail(400, f"{dest_dir}: {problem}")
             if dest_dir and resolve_within(rc.path, dest_dir).exists() and not (rc.path / dest_dir).is_dir():
                 raise fail(400, f"移動先がフォルダではありません: {dest_dir}")
-            # 選んだフォルダの中にあるものは、フォルダごと移るので重ねて扱わない
-            paths = {clean_relpath(str(it.get("path", ""))) for it in items}
-            items = [it for it in items if not any(clean_relpath(str(it.get("path", ""))).startswith(o + "/") for o in paths)]
+        if op_kind in ("move", "delete"):
+            # 重ねて選ばれたものは1つにし、選んだフォルダの中にあるものは、フォルダごと移るので扱わない
+            by_path = {clean_relpath(str(it.get("path", ""))): it for it in items}
+            items = [it for p, it in by_path.items() if not any(a in by_path for a in _parents(p))]
         if not items:
             raise fail(400, "対象がありません")
         plan = Plan(
@@ -2027,6 +2043,11 @@ def create_app(
                 return fail(404, str(e))
             except (NotADirectoryError, PermissionError) as e:
                 return fail(400, str(e))
+            except bottle.HTTPResponse:
+                raise  # 自分で返すと決めた応答（fail など）
+            except Exception as e:  # noqa: BLE001 - 想定外の失敗も、HTML のページではなく画面に出せる形で返す
+                log.exception("処理に失敗しました: %s %s", bottle.request.method, bottle.request.path)
+                return fail(500, f"処理に失敗しました（{type(e).__name__}: {e}）")
 
         return wrapper
 
@@ -2400,10 +2421,22 @@ def _run_result(result: Any) -> dict[str, Any]:
     }
 
 
+def _parents(rel: str) -> list[str]:
+    """相対パスの親フォルダを、浅い順に並べる（ルート自身と、自分自身は含めない）。"""
+    parts = rel.split("/")
+    return ["/".join(parts[:i]) for i in range(1, len(parts))]
+
+
 class _ThreadingWSGIServer(ThreadingMixIn, WSGIServer):
     """リクエストをスレッドで並行に処理する WSGI サーバー（進捗の問い合わせを処理中に待たせない）。"""
 
     daemon_threads = True
+
+
+class _ThreadingWSGIServer6(_ThreadingWSGIServer):
+    """IPv6 のアドレスで待ち受けるもの。"""
+
+    address_family = socket.AF_INET6
 
 
 class _QuietHandler(WSGIRequestHandler):
@@ -2448,7 +2481,13 @@ def serve(
     settings = Settings(config_path, db_path)
     jobs = JobManager(settings.job_log_dir)
     app = create_app(settings, credentials, bind_host=host, jobs=jobs)
-    server = make_server(host, port, app, server_class=_ThreadingWSGIServer, handler_class=_QuietHandler)
+    server_class = _ThreadingWSGIServer6 if ":" in host else _ThreadingWSGIServer
+    try:
+        server = make_server(host, port, app, server_class=server_class, handler_class=_QuietHandler)
+    except (OSError, OverflowError) as e:
+        # ポートが使われている・アドレスがこの機のものでない・ポートの番号が範囲外、など
+        log.error("%s のポート %d で待ち受けられません: %s", host, port, e)
+        return 2
     shown = f"[{host}]" if ":" in host else host
     log.info("Web の画面: http://%s:%d/（認証: %s）", shown, port, "あり" if credentials else "なし")
     # 動かしている間は、ルートを自動で最新に保つ（[scan] の auto_refresh・after_sync）

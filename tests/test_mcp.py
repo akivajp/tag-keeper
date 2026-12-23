@@ -261,3 +261,19 @@ def test_mcp_server_lists_and_calls_tools(tools: AgentTools) -> None:
     assert not ok.is_error and ok.structured_content["total"] == 1
     # 想定内のエラーは、エージェントが読める文で返る
     assert bad.is_error and "不正なパス" in bad.content[0].text
+
+
+def test_add_tags_checks_every_name_first_and_under_takes_absolute_paths(tools: AgentTools, root: Path) -> None:
+    with pytest.raises(TagError):
+        tools.add_tags("data", ["docs"], ["良い", "a:"])
+    assert tools.list_tags()["tags"] == []
+    assert tools.search(root="data", under=str(root / "docs"))["total"] == 2
+
+
+def test_undo_also_reverts_the_decision(tools: AgentTools) -> None:
+    from tag_keeper.decisions import DecisionLog
+
+    res = tools.move_items("data", [{"path": "docs/memo.txt", "dest": "memo2.txt"}])
+    tools.undo_plan(res["plan_id"])
+    events = DecisionLog(Path(tools.db_path).parent / "decisions").read()
+    assert [e["plan_id"] for e in events if e["op"] == "revert"] == [res["plan_id"]]

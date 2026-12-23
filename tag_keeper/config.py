@@ -61,11 +61,14 @@ from __future__ import annotations
 
 import difflib
 import os
+import re
 import socket
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from tag_keeper import rules
 
 
 def default_config_path() -> Path:
@@ -323,6 +326,18 @@ def _expand(path: str) -> Path:
     return Path(os.path.expandvars(os.path.expanduser(path))).resolve()
 
 
+def _path(path: Path, where: str, key: str, raw: str) -> Path:
+    """フォルダ・ファイルの場所の設定を読む。空や、展開できない環境変数が残るものは ConfigError。
+
+    空のままだと今いるフォルダを指してしまい、綴りの違う環境変数は `$NAME` という名前のフォルダになってしまう。
+    """
+    if not raw.strip():
+        raise ConfigError(f"{path}: {where} の {key} が空です")
+    if m := re.search(r"\$(\w+|\{[^}]*\})", os.path.expandvars(raw)):
+        raise ConfigError(f"{path}: {where} の {key} の環境変数がありません: {m.group(0)}")
+    return _expand(raw)
+
+
 def _replicas(path: Path, i: int, raw: object) -> dict[str, str]:
     """[[roots]] の replicas（{"中のフォルダ" = "元のルート名"}）を読む。"""
     if not isinstance(raw, dict):
@@ -426,14 +441,14 @@ class _Table:
             raise ConfigError(f"{self.path}: {self.where} に知らない設定があります: {key}{hint}")
 
 
-# 設定ファイルに書ける節（これ以外は、綴りの違いとみなして知らせる）
+# 設定ファイルに書けるセクション（これ以外は、綴りの違いとみなして知らせる）
 _SECTIONS = ("roots", "hygiene", "safety", "scan", "plan", "tags", "extract", "organize", "ai", "transcribe", "digest")
 
 
 def load_config(path: Path | None = None) -> Config:
     """設定ファイルを読み込む。ファイルが無ければ既定値の設定を返す。
 
-    知らない節・キーと、型の合わない値は ConfigError にする（黙って既定値のまま動かさない）。
+    知らないセクション・キーと、型の合わない値は ConfigError にする（黙って既定値のまま動かさない）。
 
     Args:
         path: 設定ファイルのパス。None なら既定のパスを使う。
@@ -452,7 +467,7 @@ def load_config(path: Path | None = None) -> Config:
         if key not in _SECTIONS:
             near = difflib.get_close_matches(str(key), _SECTIONS, n=1)
             hint = f"（{near[0]} の間違いではありませんか）" if near else ""
-            raise ConfigError(f"{path}: 知らない節があります: [{key}]{hint}")
+            raise ConfigError(f"{path}: 知らないセクションがあります: [{key}]{hint}")
 
     def table(name: str) -> _Table:
         return _Table(path, f"[{name}]", data.get(name, {}))
@@ -465,6 +480,9 @@ def load_config(path: Path | None = None) -> Config:
         t = _Table(path, f"roots[{i}]", item)
         if not t.has("name") or not t.has("path"):
             raise ConfigError(f"{path}: roots[{i}] には name と path が必要です")
+        name = t.get_str("name", "")
+        if not name.strip():
+            raise ConfigError(f"{path}: roots[{i}] の name が空です")
         sync_client = t.get_str("sync_client", "")
         if sync_client not in ("", "onedrive", "cloud-sync"):
             raise ConfigError(f"{path}: roots[{i}] の sync_client は \"onedrive\"・\"cloud-sync\" か空にしてください: {sync_client}")
@@ -473,8 +491,8 @@ def load_config(path: Path | None = None) -> Config:
             raise ConfigError(f"{path}: roots[{i}] の sync_guard は \"auto\" か \"always\" にしてください: {sync_guard}")
         roots.append(
             RootConfig(
-                name=t.get_str("name", ""),
-                path=_expand(t.get_str("path", "")),
+                name=name,
+                path=_path(path, f"roots[{i}]", "path", t.get_str("path", "")),
                 exclude=t.get_str_list("exclude", []),
                 sync_client=sync_client,
                 sync_service=t.get_str("sync_service", "onedrive.service"),
@@ -495,6 +513,12 @@ def load_config(path: Path | None = None) -> Config:
     hygiene.app_data_names = hy.get_str_list("app_data_names", hygiene.app_data_names)
     hygiene.app_data_min_files = hy.get_int("app_data_min_files", hygiene.app_data_min_files)
     hygiene.disabled = hy.get_str_list("disabled", hygiene.disabled)
+    known = [*rules.CATEGORY_KEYS, *rules.CATEGORY_KEYS.values()]
+    for name in hygiene.disabled:
+        if name not in known:
+            near = difflib.get_close_matches(name, known, n=1)
+            hint = f"（{near[0]} の間違いではありませんか）" if near else f"（使えるもの: {', '.join(rules.CATEGORY_KEYS)}）"
+            raise ConfigError(f"{path}: [hygiene] の disabled に知らないカテゴリがあります: {name}{hint}")
     hygiene.stale_min_mb = hy.get_int("stale_min_mb", hygiene.stale_min_mb)
     hygiene.stale_days = hy.get_int("stale_days", hygiene.stale_days)
     hygiene.fanout_max = hy.get_int("fanout_max", hygiene.fanout_max)
@@ -518,14 +542,14 @@ def load_config(path: Path | None = None) -> Config:
     pl = table("plan")
     plan = PlanConfig()
     if pl.has("quarantine_dir"):
-        plan.quarantine_dir = _expand(pl.get_str("quarantine_dir", ""))
+        plan.quarantine_dir = _path(path, "[plan]", "quarantine_dir", pl.get_str("quarantine_dir", ""))
     plan.snapper_config = pl.get_str("snapper_config", plan.snapper_config)
     pl.finish()
 
     tg = table("tags")
     tags = TagsConfig()
     if tg.has("dir"):
-        tags.dir = _expand(tg.get_str("dir", ""))
+        tags.dir = _path(path, "[tags]", "dir", tg.get_str("dir", ""))
     tg.finish()
 
     ex = table("extract")
@@ -599,7 +623,7 @@ def load_config(path: Path | None = None) -> Config:
     digest = DigestConfig()
     if dg.has("path"):
         raw_path = dg.get_str("path", "")
-        digest.path = str(_expand(raw_path)) if raw_path else ""
+        digest.path = str(_path(path, "[digest]", "path", raw_path)) if raw_path else ""
     digest.every_hours = dg.get_int("every_hours", digest.every_hours)
     digest.days = dg.get_int("days", digest.days)
     dg.finish()

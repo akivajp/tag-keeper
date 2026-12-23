@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import re
 import sys
 from collections.abc import Sequence
 from datetime import datetime
@@ -35,6 +36,7 @@ from typing import Any
 
 from rich.console import Console
 from rich.logging import RichHandler
+from rich.markup import escape
 from rich.progress import (
     BarColumn,
     DownloadColumn,
@@ -60,6 +62,7 @@ from tag_keeper.config import (
     default_db_path,
     load_config,
 )
+from tag_keeper.decisions import DecisionLog
 from tag_keeper.dirtypes import scan_exclusions
 from tag_keeper import fulltext as fulltext_mod
 from tag_keeper.fulltext import KINDS, Pending, app_data_names, find_entries, query_terms, run_pending, snippets
@@ -78,6 +81,7 @@ from tag_keeper.plan import (
     check_op,
     force_resume_sync,
     journal_path,
+    list_plans,
     load_plan,
     pending_restores,
     purge_quarantine,
@@ -146,6 +150,9 @@ def resolve_roots(config: Config, names: Sequence[str]) -> list[RootConfig]:
         rc = config.find_root(name)
         if rc is None:
             path = Path(name).expanduser().resolve()
+            # 設定済みのルートのフォルダなら、そのルートとして扱う（同じフォルダを別のルートとして二重に登録しない）
+            rc = next((r for r in config.roots if r.path == path), None)
+        if rc is None:
             if not path.is_dir():
                 raise ConfigError(f"ルート名でもフォルダでもありません: {name}")
             rc = RootConfig(name=str(path), path=path)
@@ -399,7 +406,7 @@ def cmd_digest(args: argparse.Namespace, config: Config) -> int:
     conn = connect(args.db)
     data_dir = args.db.parent
     text = digest.build(conn, config, TagStore(config.tags.dir), plans_dir=data_dir / "plans", journal_dir=data_dir / "journal",
-                        watch=Watch(data_dir / "snapwatch.json"), days=args.days)
+                        watch=Watch(data_dir / "snapwatch.json"), days=args.days or config.digest.days)
     if args.output:
         digest.write(args.output, text)
         log.info("レポートを書きました: %s", args.output)
@@ -439,50 +446,103 @@ def cmd_snapwatch(args: argparse.Namespace, config: Config) -> int:
     return status
 
 
+def _parse_size(raw: str) -> int:
+    """「5MB」「1.5G」「200k」「1234」をバイト数にする（1KB = 1024。Web の画面の大きさの欄と同じ書き方）。"""
+    m = re.fullmatch(r"(\d+(?:\.\d+)?)\s*([kmgt]?)i?b?", raw.strip(), flags=re.IGNORECASE)
+    if m is None:
+        raise argparse.ArgumentTypeError(f"大きさは 5MB・1.5G・200k のように書いてください: {raw}")
+    return round(float(m.group(1)) * 1024 ** " kmgt".index(m.group(2).lower() or " "))
+
+
 def cmd_search(args: argparse.Namespace, config: Config) -> int:
-    """名前・本文・種類・タグで探して、表にする（Web の画面の「検索」と同じ条件）。"""
-    if not (args.words or args.text or args.kind or args.tag or args.exclude):
-        log.error("探す条件（名前の語・--text・--kind・--tag・--not のどれか）を指定してください")
+    """名前・本文・種類・タグ・属性・場所・日付・大きさで探して、表か JSON にする（Web の画面の「検索」と同じ条件）。"""
+    # 属性の条件の解析と照合は、Web の画面・MCP と同じものを使う（結果をそろえるため）
+    from tag_keeper.web.files import PathError, clean_relpath
+    from tag_keeper.web.server import _attrs_match, _parse_attr_cond
+
+    if not (args.words or args.text or args.kind or args.tag or args.exclude or args.untagged or args.attr or args.under
+            or args.after or args.before or args.min_size is not None or args.max_size is not None or args.order):
+        log.error("探す条件（名前の語・--text・--kind・--tag・--untagged・--under・--order など）を1つ以上指定してください。一覧は --help で見られます")
         return 2
+    if args.untagged and args.tag:
+        log.error("--untagged（タグなし）と --tag は一緒に指定できません")
+        return 2
+    try:
+        under = clean_relpath(args.under or "")
+    except PathError as e:
+        raise ConfigError(str(e)) from e
     conn = connect(args.db)
     store = TagStore(config.tags.dir)
+    # 別名は正式な名前にそろえ、親のタグは子のタグが付いたものも含めて探す
+    include = [store.canonical(x) for x in args.tag or []]
+    exclude = [store.canonical(x) for x in args.exclude or []]
+    conds = [_parse_attr_cond(x) for x in args.attr or []]
     terms = query_terms(args.text or "")
-    table = Table(title="検索の結果")
-    for col, just in (("ルート", "left"), ("パス", "left"), ("サイズ", "right"), ("更新日時", "left"), ("一致したところ", "left")):
-        table.add_column(col, justify=just)  # type: ignore[arg-type]
-    total = 0
+    # 当てはまったもの（ルート名, パス, 行）
+    matched: list[tuple[str, str, Any]] = []
     for rc in resolve_roots(config, args.root or []):
         row = conn.execute("SELECT id FROM roots WHERE name = ?", (rc.name,)).fetchone()
         if row is None:
             log.warning("まだ走査していません: %s", rc.name)
             continue
-        rows = find_entries(
-            conn, int(row["id"]), words=args.words, text=args.text or "", kind=args.kind or "", files_only=not args.folders
-        )
+        try:
+            rows = find_entries(
+                conn, int(row["id"]), words=args.words, text=args.text or "", kind=args.kind or "", files_only=not args.folders,
+                under=under, after=args.after or "", before=args.before or "", min_size=args.min_size, max_size=args.max_size,
+                order=args.order or "",
+            )
+        except ValueError as e:
+            log.error("日付は YYYY-MM-DD で指定してください（%s）", e)
+            return 2
         info = {r["relpath"]: r for r in rows}
         paths = list(info)
-        if args.tag or args.exclude:
+        if include or exclude or args.untagged:
             paths = search_tags(
                 ((p, bool(info[p]["is_dir"])) for p in paths),
-                store.tagged_paths(rc.name),
-                args.tag or [],
-                "or" if args.any else "and",
-                args.exclude or [],
+                store.tagged_paths(rc.name, implied=True),
+                include, "or" if args.any else "and", exclude,
+                inherit=not args.direct, untagged=args.untagged,
             )
-        # 表に載せる件数の上限は、全ルートを通して数える
-        shown = paths[: max(args.limit - len(table.rows), 0)]
-        snips = snippets(conn, [info[p]["sha256"] for p in shown if info[p]["sha256"]], terms) if terms else {}
-        for p in shown:
-            r = info[p]
-            mtime = datetime.fromtimestamp(r["mtime_ns"] / 1e9).strftime("%Y-%m-%d %H:%M")
-            table.add_row(
-                rc.name, p + ("/" if r["is_dir"] else ""), "" if r["is_dir"] else human_size(r["size"]), mtime,
-                snips.get(r["sha256"] or "", ""),
-            )
-        total += len(paths)
+        if conds:
+            defs = {d["name"]: d for d in store.attr_defs_list()}
+            values = store.attr_paths(rc.name)
+            paths = [p for p in paths if _attrs_match(p, conds, values, defs)]
+        matched.extend((rc.name, p, info[p]) for p in paths)
+    if args.order:
+        # 全ルートを通して新しい順にする（同じ日時は、ルート・パスの順のまま）
+        col = "mtime_ns" if args.order == "mtime" else "first_seen"
+        matched.sort(key=lambda m: m[2][col], reverse=True)
+    shown = matched[: max(args.limit, 0)]
+    snips = snippets(conn, [r["sha256"] for _, _, r in shown if r["sha256"]], terms) if terms else {}
+    if args.json:
+        # ほかのコマンドへ渡せるように、標準出力には JSON だけを出す
+        items = [
+            {
+                "root": name, "path": p, "is_dir": bool(r["is_dir"]), "size": r["size"],
+                "modified": datetime.fromtimestamp(r["mtime_ns"] / 1e9).astimezone().isoformat(timespec="seconds"),
+                "added": r["first_seen"],
+                # 直接付いたタグと、フォルダからの継承・親のタグを合わせたもの
+                "tags": sorted({t["tag"] for group in store.tags_of(name, p).values() for t in group}),
+                **({"snippet": snips[r["sha256"]]} if r["sha256"] in snips else {}),
+            }
+            for name, p, r in shown
+        ]
+        print(json.dumps({"total": len(matched), "items": items}, ensure_ascii=False, indent=2))
+        return 0
+    table = Table(title="検索の結果")
+    for col, just in (("ルート", "left"), ("パス", "left"), ("サイズ", "right"), ("更新日時", "left"), ("一致したところ", "left")):
+        # 本文で探したときだけ、一致したところの列を出す
+        if terms or col != "一致したところ":
+            # パスは省略（…）せず折り返す（そのまま写して使えるように）
+            table.add_column(col, justify=just, overflow="fold")  # type: ignore[arg-type]
+    for name, p, r in shown:
+        mtime = datetime.fromtimestamp(r["mtime_ns"] / 1e9).strftime("%Y-%m-%d %H:%M")
+        # ファイル名や本文の [ ] を、rich の書式として読ませない
+        cells = [name, escape(p + ("/" if r["is_dir"] else "")), "" if r["is_dir"] else human_size(r["size"]), mtime]
+        table.add_row(*cells, *([escape(snips.get(r["sha256"] or "", ""))] if terms else []))
     out_console.print(table)
-    shown_n = len(table.rows)
-    out_console.print(f"[dim]{total:,} 件{f'（うち {shown_n:,} 件を表示。--limit で増やせます）' if shown_n < total else ''}[/dim]")
+    more = f"（うち {len(shown):,} 件を表示。--limit で増やせます）" if len(shown) < len(matched) else ""
+    out_console.print(f"[dim]{len(matched):,} 件{more}[/dim]")
     return 0
 
 
@@ -553,12 +613,42 @@ def cmd_tag(args: argparse.Namespace, config: Config) -> int:
         log.error("--add か --remove でタグを指定してください")
         return 2
     rc = _root_named(config, args.root)
-    paths = [_relpath_in(rc, p) for p in args.paths]
+    # 外すだけなら、もう無いファイルのものも外せる
+    paths = [_relpath_in(rc, p, must_exist=bool(args.add)) for p in args.paths]
     store = TagStore(config.tags.dir)
     for tag in args.add or []:
         log.info("「%s」を %d 件に付けました", store.canonical(tag), store.add(rc.name, paths, tag))
     for tag in args.remove or []:
         log.info("「%s」を %d 件から外しました", store.canonical(tag), store.remove(rc.name, paths, tag))
+    return 0
+
+
+def cmd_tag_rename(args: argparse.Namespace, config: Config) -> int:
+    """タグの名前を変える（全ルート。別名・親子の中の名前も）。変更先が既にあるときは、--yes を付けたときだけまとめる。"""
+    store = TagStore(config.tags.dir)
+    src, dest = store.canonical(args.old), store.canonical(args.new)
+    known = store.dictionary()
+    if src not in known:
+        log.error("そのタグはありません: %s", args.old)
+        return 1
+    if dest in known and dest != src and not args.yes:
+        log.warning("「%s」は既にあるタグです。「%s」をまとめると、後から分けられません。まとめるには --yes を付けてください", dest, src)
+        return 1
+    log.info("「%s」を「%s」に変えました（%d 件）", src, args.new, store.rename_tag(src, dest))
+    return 0
+
+
+def cmd_tag_delete(args: argparse.Namespace, config: Config) -> int:
+    """タグを、付いているすべてのアイテムから外して消す（別名・親子も）。--yes が無ければ件数を示すだけ。"""
+    store = TagStore(config.tags.dir)
+    tag = store.canonical(args.tag)
+    if tag not in store.dictionary():
+        log.error("そのタグはありません: %s", args.tag)
+        return 1
+    if not args.yes:
+        log.info("「%s」は %d 件に付いています。すべてから外して消すには --yes を付けてください", tag, store.all_tags().get(tag, 0))
+        return 0
+    log.info("「%s」を %d 件から外して消しました", tag, store.delete_tag(tag))
     return 0
 
 
@@ -598,7 +688,7 @@ def cmd_attr(args: argparse.Namespace, config: Config) -> int:
         log.info("属性の定義を消しました: %s（値が付いていた %d 件から外しました）", args.name, store.undefine_attr(args.name))
         return 0
     rc = _root_named(config, args.root)
-    paths = [_relpath_in(rc, p) for p in args.paths]
+    paths = [_relpath_in(rc, p, must_exist=args.attr_command == "set") for p in args.paths]
     if args.attr_command == "set":
         log.info("「%s」を %d 件に付けました", args.name, store.set_attr(rc.name, paths, args.name, args.value))
     else:
@@ -669,7 +759,7 @@ def render_report(report: Report, examples: int) -> None:
     for category, items in report.by_category().items():
         items = sorted(items, key=lambda f: f.size, reverse=True)
         sample = "\n".join(
-            f"{human_size(f.size):>8}  {f.relpath}{'/' if f.is_dir else ''}  ({f.reason})"
+            escape(f"{human_size(f.size):>8}  {f.relpath}{'/' if f.is_dir else ''}  ({f.reason})")
             for f in items[:examples]
         )
         table.add_row(
@@ -686,7 +776,7 @@ def render_report(report: Report, examples: int) -> None:
         for col, just in (("サイズ", "right"), ("個数", "right"), ("余分", "right"), ("パス", "left")):
             dup.add_column(col, justify=just)  # type: ignore[arg-type]
         for g in report.duplicates[:examples * 3]:
-            dup.add_row(human_size(g.size), str(len(g.paths)), human_size(g.waste), "\n".join(g.paths[:4]))
+            dup.add_row(human_size(g.size), str(len(g.paths)), human_size(g.waste), escape("\n".join(g.paths[:4])))
         out_console.print(dup)
     elif report.hashed_files < report.files:
         out_console.print(
@@ -698,7 +788,7 @@ def render_report(report: Report, examples: int) -> None:
     fan.add_column("ファイル", justify="right")
     fan.add_column("フォルダ")
     for d, n in report.fanout:
-        fan.add_row(f"{n:,}", d or "(ルート直下)")
+        fan.add_row(f"{n:,}", escape(d) or "(ルート直下)")
     out_console.print(fan)
 
 
@@ -814,8 +904,8 @@ def render_outcomes(title: str, outcomes: Sequence[OpOutcome], limit: int) -> No
         table.add_column(col, justify=just)  # type: ignore[arg-type]
     ordered = sorted(outcomes, key=lambda o: (o.done, -o.size))
     for o in ordered[:limit]:
-        state = "[green]OK" if o.done else f"[yellow]飛ばす: {o.detail}"
-        table.add_row(state, f"{o.files:,}", human_size(o.size), o.path + ("/" if o.is_dir else ""))
+        state = "[green]OK" if o.done else f"[yellow]飛ばす: {escape(o.detail)}"
+        table.add_row(state, f"{o.files:,}", human_size(o.size), escape(o.path + ("/" if o.is_dir else "")))
     if len(ordered) > limit:
         table.add_row("…", "", "", f"ほか {len(ordered) - limit:,} 件（--limit で増やせます）")
     out_console.print(table)
@@ -956,6 +1046,32 @@ def _plan_id_of(value: str) -> str:
     return value
 
 
+# プランの状態の表示（list_plans の state）
+_PLAN_STATES = {
+    "draft": "未実行",
+    "applied": "実行済み",
+    "partially-undone": "一部を取り消し",
+    "undone": "取り消し済み",
+    "interrupted": "途中で停止",
+    "purged": "隔離を空にした",
+}
+
+
+def cmd_plans(args: argparse.Namespace, config: Config) -> int:
+    """整理プランを新しい順に一覧する（undo・purge に渡す ID を調べるため）。"""
+    plans = list_plans(_plans_dir(args), _journal_dir(args))
+    table = Table(title=f"整理プラン（{len(plans):,} 件）")
+    for col, just in (("ID", "left"), ("ルート", "left"), ("状態", "left"), ("操作", "right"), ("ファイル", "right"), ("容量", "right")):
+        table.add_column(col, justify=just, overflow="fold")  # type: ignore[arg-type]
+    for i in plans[: args.limit]:
+        state = _PLAN_STATES.get(i.state, i.state) + ("（同期が止まったまま）" if i.sync_paused is not None else "")
+        table.add_row(escape(i.id), escape(i.root), state, f"{i.ops:,}", f"{i.files:,}", human_size(i.size))
+    if len(plans) > args.limit:
+        table.add_row("…", "", "", "", "", f"ほか {len(plans) - args.limit:,} 件（--limit で増やせます）")
+    out_console.print(table)
+    return 0
+
+
 def cmd_undo(args: argparse.Namespace, config: Config) -> int:
     """実行したプランを取り消し、隔離したものを元の場所へ戻す。"""
     plan_id = _plan_id_of(args.plan)
@@ -969,6 +1085,7 @@ def cmd_undo(args: argparse.Namespace, config: Config) -> int:
         )
         out_console.print("[bold]確認だけで、何も動かしていません。[/bold]元に戻すには --yes を付けてください。")
         return 0
+    moves = any(i.kind == ACTION_MOVE for i in pending_restores(journal_path(_journal_dir(args), plan_id)))
     with _rich_progress() as progress:
         result = undo_plan(
             conn,
@@ -978,6 +1095,9 @@ def cmd_undo(args: argparse.Namespace, config: Config) -> int:
             reporter=RichReporter(progress),
             tags=TagStore(config.tags.dir),
         )
+    if moves:
+        # 提案を採用して動かしたものなら、その判断も取り消す（次の提案の例に使わないように。Web の画面と同じ）
+        DecisionLog(args.db.parent / "decisions").revert(plan_id)
     render_outcomes(f"取り消しの結果: {plan_id}", result.outcomes, args.limit)
     log.info("%s", _summary(result, "元に戻した"))
     return 1 if result.skipped else 0
@@ -1062,7 +1182,7 @@ def cmd_serve(args: argparse.Namespace, config: Config) -> int:
 
 
 def cmd_mcp(args: argparse.Namespace, config: Config) -> int:
-    """AI エージェント向けの MCP サーバーを標準入出力で動かす（検索・本文の読み出し・タグと属性の付け外し）。"""
+    """AI エージェント向けの MCP サーバーを標準入出力で動かす（検索・本文の読み出し・タグと属性の付け外し・移動と削除）。"""
     try:
         from tag_keeper.mcp_server import run_stdio
         import mcp  # noqa: F401  任意の依存が入っているかを先に確かめる
@@ -1123,7 +1243,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("digest", help="今の状況を Markdown のレポートにまとめる（定期レポート）")
     p.add_argument("-o", "--output", type=Path, default=None, help="書き出すファイル（省略時は標準出力）")
-    p.add_argument("--days", type=int, default=7, help="「新着」とする日数")
+    p.add_argument("--days", type=int, default=None, help="「新着」とする日数（省略時は設定の [digest] days）")
     p.set_defaults(func=cmd_digest)
 
     p = sub.add_parser("usage", help="Claude API の利用（トークン数と料金の見積もり）をまとめる")
@@ -1143,9 +1263,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--tag", action="append", metavar="TAG", help="付いているタグ（複数指定可。フォルダのタグは配下にも効く）")
     p.add_argument("--not", dest="exclude", action="append", metavar="TAG", help="付いていないタグ（複数指定可）")
     p.add_argument("--any", action="store_true", help="--tag のどれかを含むもの（既定はすべて含むもの）")
+    p.add_argument("--untagged", action="store_true", help="タグが1つも効いていないもの（未整理）だけ")
+    p.add_argument("--direct", action="store_true", help="フォルダから継承したタグを見ず、直接付けたタグだけで判定する")
+    p.add_argument("--attr", action="append", metavar="COND", help="属性の条件（例: 対応状態=未対応、'金額>=10000'。名前だけなら値が付いているもの。複数指定可）")
+    p.add_argument("--under", metavar="DIR", help="このフォルダの中だけ（ルートからの相対パス）")
+    p.add_argument("--after", metavar="DATE", help="この日（YYYY-MM-DD）以降に更新されたもの")
+    p.add_argument("--before", metavar="DATE", help="この日（YYYY-MM-DD）まで（その日を含む）に更新されたもの")
+    p.add_argument("--min-size", type=_parse_size, metavar="SIZE", help="この大きさ以上（例: 5MB・1.5G）")
+    p.add_argument("--max-size", type=_parse_size, metavar="SIZE", help="この大きさ以下")
+    p.add_argument("--order", choices=["mtime", "added"], help="新しい順に並べる（mtime: 更新日時、added: カタログに追加された日時）。ほかの条件が無くても使える")
     p.add_argument("--folders", action="store_true", help="フォルダも結果に出す")
     p.add_argument("-r", "--root", action="append", metavar="ROOT", help="探すルート（複数指定可、省略時は全ルート）")
-    p.add_argument("--limit", type=int, default=50, help="表に載せる件数")
+    p.add_argument("--limit", type=int, default=50, help="出す件数（既定: 50）")
+    p.add_argument("--json", action="store_true", help="結果を JSON で標準出力に出す")
     p.set_defaults(func=cmd_search)
 
     p = sub.add_parser("tags", help="タグ（件数・別名・親）・属性の定義・保存した検索を一覧する")
@@ -1157,6 +1287,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--add", action="append", metavar="TAG", help="付けるタグ（複数指定可。別名は正式な名前になる）")
     p.add_argument("--remove", action="append", metavar="TAG", help="外すタグ（複数指定可）")
     p.set_defaults(func=cmd_tag)
+
+    p = sub.add_parser("tag-rename", help="タグの名前を変える（全ルート。既にある名前へは --yes でまとめる）")
+    p.add_argument("old", metavar="OLD", help="今の名前")
+    p.add_argument("new", metavar="NEW", help="新しい名前")
+    p.add_argument("--yes", action="store_true", help="NEW が既にあるタグでも、1つにまとめる（後から分けられない）")
+    p.set_defaults(func=cmd_tag_rename)
+
+    p = sub.add_parser("tag-delete", help="タグを、付いているすべてのアイテムから外して消す")
+    p.add_argument("tag", metavar="TAG", help="消すタグ")
+    p.add_argument("--yes", action="store_true", help="件数を示すだけでなく、実際に消す")
+    p.set_defaults(func=cmd_tag_delete)
 
     p = sub.add_parser("alias", help="タグの別名を登録する（既に使われている名前なら、正式な名前にまとめる）")
     p.add_argument("tag", metavar="TAG", help="正式な名前")
@@ -1235,6 +1376,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--limit", type=int, default=30, help="表に載せる件数")
     p.set_defaults(func=cmd_apply)
 
+    p = sub.add_parser("plans", help="整理プランを新しい順に一覧する（undo・purge に渡す ID を調べる）")
+    p.add_argument("--limit", type=int, default=30, help="表に載せる件数")
+    p.set_defaults(func=cmd_plans)
+
     p = sub.add_parser("undo", help="実行したプランを取り消し、隔離したものを元の場所へ戻す")
     p.add_argument("plan", metavar="PLAN", help="プラン ID か、プランのファイル")
     p.add_argument("--yes", action="store_true", help="確認だけでなく、実際に元に戻す")
@@ -1275,8 +1420,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser(
         "mcp",
         help="AI エージェント（Claude Code など）向けの MCP サーバーを標準入出力で動かす（mcp が要る）",
-        description="検索・詳細・本文の読み出し・タグと属性の付け外しを MCP のツールとして渡す。"
-        "ファイルの移動・改名・削除は行わない。例: claude mcp add tag-keeper -- tag-keeper mcp",
+        description="検索・詳細・本文の読み出し・タグと属性の付け外し・移動と削除（どちらも取り消せる）を MCP のツールとして渡す。"
+        "例: claude mcp add tag-keeper -- tag-keeper mcp",
     )
     p.set_defaults(func=cmd_mcp)
     return parser

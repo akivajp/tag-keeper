@@ -1043,3 +1043,36 @@ def test_video_conversion_survives_noisy_ffmpeg(tmp_path: Path, monkeypatch: pyt
         time.sleep(0.05)
     assert job.state == "done", job.error
     assert (cache / "abc.mp4").exists() and not stale.exists()
+
+
+def test_large_skip_list_and_bad_requests(env: dict) -> None:
+    """100KB を超える本体も受け取る。壊れた本体・型の違う値は、HTML でなく JSON のエラーにする。"""
+    app, origin = env["app"], {"Origin": f"http://{HOST}"}
+    run_job(env, "/api/roots/data/scan")
+    plan_id = run_job(env, "/api/plans", {"root": "data", "categories": ["os-junk"]})["result"]["plan_id"]
+    big = {"skip": ["docs/" + "長い名前" * 20 + str(i) for i in range(3000)]}
+    app.post_json(f"/api/plans/{plan_id}/skips", big, headers=origin, status=200)
+    res = app.post("/api/tags", "{broken", headers=origin, content_type="application/json", status=400)
+    assert "error" in res.json
+    res = app.post_json("/api/fileops", {"root": "data", "op": "delete", "items": [{"path": 1}]}, headers=origin, status="*")
+    assert res.status_int >= 400 and "error" in res.json
+    for q in ("min_size=inf", "min_size=1e30", "before=9999-12-31"):
+        assert "error" in app.get(f"/api/search?root=data&{q}", status=400).json
+
+
+def test_deleting_a_folder_with_its_contents_and_tags_of_missing_files(env: dict) -> None:
+    app, root, origin = env["app"], env["root"], {"Origin": f"http://{HOST}"}
+    write(root / "bye" / "a.txt")
+    write(root / "bye" / "sub" / "b.txt")
+    run_job(env, "/api/roots/data/scan")
+    items = [{"path": p} for p in ("bye/a.txt", "bye", "bye/sub/b.txt", "bye")]
+    plan_id = app.post_json("/api/fileops", {"root": "data", "op": "delete", "items": items}, headers=origin).json["plan_id"]
+    env["jobs"].wait()
+    assert app.get(f"/api/plans/{plan_id}").json["restorable"] == 1 and not (root / "bye").exists()
+    # ツールの外で消したファイルのタグも外せる（付けるほうは断る）
+    f = write(root / "note.txt")
+    tag = {"root": "data", "paths": ["note.txt"], "tag": "x"}
+    app.post_json("/api/tags", tag, headers=origin)
+    f.unlink()
+    app.post_json("/api/tags", {**tag, "tag": "y"}, headers=origin, status=404)
+    assert app.post_json("/api/tags", {**tag, "op": "remove"}, headers=origin).json["changed"] == 1

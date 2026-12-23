@@ -142,3 +142,64 @@ def test_bad_input_gives_a_message_not_a_traceback(tmp_path: Path, capsys: pytes
     assert main([*base, "snapwatch", "--protect", "12"]) == 2
     # 明示した設定ファイルが無いことは、知らせる
     assert "設定ファイルがありません" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '[[roots]]\nname = "d"\npath = ""',
+        '[[roots]]\nname = " "\npath = "/tmp"',
+        '[[roots]]\nname = "d"\npath = "$NO_SUCH_VAR_TK/x"',
+        '[plan]\nquarantine_dir = ""',
+        '[tags]\ndir = "${NO_SUCH_VAR_TK}/tags"',
+        '[hygiene]\ndisabled = ["os-junks"]',
+    ],
+)
+def test_config_rejects_values_that_would_point_elsewhere(tmp_path: Path, body: str) -> None:
+    """空や綴りの違う値を、黙って別の場所・無効な指定として受け入れない。"""
+    p = tmp_path / "c.toml"
+    p.write_text(body, encoding="utf-8")
+    with pytest.raises(ConfigError):
+        load_config(p)
+
+
+def test_cli_root_path_maintenance_commands_and_undo(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    from tag_keeper.catalog import connect
+
+    root = tmp_path / "r"
+    (root / "Thumbs[1]").mkdir(parents=True)
+    (root / "Thumbs[1]" / "Thumbs.db").write_text("x")
+    (root / "keep.txt").write_text("keep")
+    cfg = tmp_path / "c.toml"
+    cfg.write_text(f'[[roots]]\nname = "data"\npath = "{root}"\n[plan]\nquarantine_dir = "{tmp_path / "q"}"\n', encoding="utf-8")
+    db = tmp_path / "data" / "catalog.db"
+    base = ["--config", str(cfg), "--db", str(db)]
+    # 設定済みのルートのフォルダを渡しても、別のルートとして登録しない
+    assert main([*base, "scan", str(root)]) == 0
+    assert [r["name"] for r in connect(db).execute("SELECT name FROM roots")] == ["data"]
+    # 角括弧の付いた名前も、そのまま表に出る
+    assert main([*base, "plan", "data"]) == 0
+    capsys.readouterr()
+    assert main([*base, "plans"]) == 0
+    assert "未実行" in capsys.readouterr().out
+    plan_id_file = str(next((tmp_path / "data" / "plans").glob("*.toml")))
+    main([*base, "apply", plan_id_file, "--yes"])
+    assert "Thumbs[1]" in capsys.readouterr().out
+    # タグの改名（既にある名前へは --yes が要る）と削除（--yes が無ければ示すだけ）
+    main([*base, "tag", "data", "keep.txt", "--add", "甲", "--add", "乙"])
+    assert main([*base, "tag-rename", "甲", "乙"]) == 1
+    assert main([*base, "tag-rename", "甲", "乙", "--yes"]) == 0
+    assert main([*base, "tag-delete", "乙"]) == 0
+    (root / "keep.txt").unlink()
+    assert main([*base, "tag", "data", "keep.txt", "--remove", "乙"]) == 0
+    assert main([*base, "tag-delete", "乙", "--yes"]) == 1  # もう無い
+
+
+def test_serve_reports_a_port_in_use(tmp_path: Path) -> None:
+    import socket
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        s.listen()
+        port = s.getsockname()[1]
+        assert main(["--db", str(tmp_path / "c.db"), "serve", "--port", str(port)]) == 2

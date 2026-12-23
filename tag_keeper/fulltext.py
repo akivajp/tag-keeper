@@ -195,9 +195,14 @@ def prune(conn: sqlite3.Connection, config: Config, *, keep_days: int = ORPHAN_D
 
 
 def retry_errors(conn: sqlite3.Connection) -> int:
-    """読めなかった記録（時間切れ・壊れたファイルなど。書き起こしの失敗も含む）を消し、次の抽出で読み直させる。消した数を返す。"""
+    """読めなかった記録（時間切れ・壊れたファイルなど。書き起こしの失敗も含む）を消し、次の抽出で読み直させる。消した数を返す。
+
+    UTF-16 のファイルを文字化けしたまま入れていた古い記録（先頭の BOM が2つの置き換え文字になっている）も消す。
+    """
     with conn:
-        return conn.execute("DELETE FROM extracts WHERE method = 'error'").rowcount
+        return conn.execute(
+            "DELETE FROM extracts WHERE method = 'error' OR (method = 'text' AND substr(text, 1, 2) = ?)", ("\ufffd\ufffd",)
+        ).rowcount
 
 
 def extract_item(root: Path, item: Pending, cfg: ExtractConfig, ocr_lang: str | None) -> extract.Extracted | None:
@@ -276,12 +281,20 @@ def run_pending(
     return res
 
 
+# タグのログの読み込みは、件数が増えると秒の単位になる。抽出は数十件ごとに繰り返すので、読んだものを使い回す
+# （ログが変わっていれば TagStore が自分で読み直す）
+_STORES: dict[Path, Any] = {}
+
+
 def _no_extract(config: Config, root_id: int, conn: sqlite3.Connection) -> list[str]:
     """ルートの「本文を索引に入れない」フォルダ（タグのログから）。"""
     from tag_keeper.tags import TagStore
 
     row = conn.execute("SELECT name FROM roots WHERE id = ?", (root_id,)).fetchone()
-    return TagStore(config.tags.dir).no_extract_of(str(row["name"])) if row is not None else []
+    if row is None:
+        return []
+    store = _STORES.setdefault(config.tags.dir, TagStore(config.tags.dir))
+    return store.no_extract_of(str(row["name"]))
 
 
 def index_status(conn: sqlite3.Connection, root_id: int, config: Config) -> dict[str, Any]:
@@ -344,7 +357,10 @@ def _day_start_ns(day: str) -> int:
     """YYYY-MM-DD の日の始まり（この端末の時刻の 0 時）を、ナノ秒の UNIX 時刻にする。不正なら ValueError。"""
     import datetime as dt
 
-    return int(dt.datetime.combine(dt.date.fromisoformat(day.strip()), dt.time()).timestamp()) * 1_000_000_000
+    date = dt.date.fromisoformat(day.strip())
+    if not 1900 <= date.year < 2200:
+        raise ValueError(f"年が範囲の外です: {day}")  # ナノ秒にすると SQLite の整数に収まらない
+    return int(dt.datetime.combine(date, dt.time()).timestamp()) * 1_000_000_000
 
 
 # find_entries の並び順（キー → ORDER BY 句）。日時が同じものはパスの順にして、結果の順を毎回そろえる
@@ -402,9 +418,11 @@ def find_entries(
     if files_only or kind or text.strip() or min_size is not None or max_size is not None:
         sql += " AND is_dir = 0"
     for w in words:
-        # パスの表記は NFC のまま比べる（ファイル名を NFKC にすると、元の名前と食い違うため）
-        sql += " AND relpath LIKE ? ESCAPE '\\'"
-        args.append(f"%{_like_escape(unicodedata.normalize('NFC', w))}%")
+        # カタログの名前は元の表記のまま。Mac で作った名前（濁点が分かれた NFD）も見つかるように、両方の表記で探す
+        # （NFKC にすると元の名前と食い違うので使わない）
+        forms = list(dict.fromkeys(unicodedata.normalize(form, w) for form in ("NFC", "NFD")))
+        sql += " AND (" + " OR ".join(["relpath LIKE ? ESCAPE '\\'"] * len(forms)) + ")"
+        args.extend(f"%{_like_escape(f)}%" for f in forms)
     if under:
         # LIKE は % や _ を含むフォルダ名で誤るので、先頭の部分文字列で比べる
         sql += " AND (relpath = ? OR substr(relpath, 1, ?) = ?)"
@@ -415,6 +433,7 @@ def find_entries(
     if before:
         import datetime as dt
 
+        _day_start_ns(before)  # 年の範囲を先に確かめる（9999-12-31 の翌日は作れない）
         next_day = (dt.date.fromisoformat(before.strip()) + dt.timedelta(days=1)).isoformat()
         sql += " AND mtime_ns < ?"
         args.append(_day_start_ns(next_day))

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import importlib.util
 import shutil
 import sqlite3
@@ -419,3 +420,76 @@ def test_stale_text_is_pruned(conn: sqlite3.Connection, root_id: int, root: Path
     fulltext.store(conn, sha, extract.Extracted("error", note="時間内に読み終わらなかった"))
     assert fulltext.retry_errors(conn) == 1
     assert [i.relpath for i in fulltext.pending(conn, root_id, cfg.extract, ocr_ready=False, no_extract=store.no_extract_of("test"))] == ["a.txt"]
+
+
+def test_cli_search_filters_match_the_web_ui(tmp_path: Path, root: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """CLI の検索でも、別名・親のタグ・タグなし・場所・日付・大きさ・並び順・JSON を使える（Web の画面・MCP と同じ条件）。"""
+    from tag_keeper.cli import main
+    from tag_keeper.tags import TagStore
+
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(f'[[roots]]\nname = "r"\npath = "{root}"\n\n[tags]\ndir = "{tmp_path / "tags"}"\n', encoding="utf-8")
+    base = ["--config", str(cfg), "--db", str(tmp_path / "c.db")]
+    (root / "sub").mkdir()
+    (root / "sub" / "a [1].txt").write_text("x" * 3000, encoding="utf-8")
+    (root / "sub" / "b.txt").write_text("y", encoding="utf-8")
+    assert main([*base, "scan", "r"]) == 0
+    store = TagStore(tmp_path / "tags")
+    store.add("r", ["sub/a [1].txt"], "種別:請求書")
+    assert main([*base, "alias", "種別:請求書", "invoice"]) == 0
+    assert main([*base, "parent", "種別:請求書", "種別:経理"]) == 0
+    capsys.readouterr()
+
+    def paths(*opts: str) -> list[str]:
+        assert main([*base, "search", "--json", *opts]) == 0
+        return [x["path"] for x in json.loads(capsys.readouterr().out)["items"]]
+
+    # 別名でも、親のタグでも見つかる
+    assert paths("--tag", "invoice") == paths("--tag", "種別:経理") == ["sub/a [1].txt"]
+    # タグなし・場所・大きさ・日付
+    assert paths("--untagged", "--under", "sub") == ["sub/b.txt"]
+    assert paths("--under", "sub", "--min-size", "2k") == ["sub/a [1].txt"]
+    assert paths("--under", "sub", "--before", "2000-01-01") == []
+    # 並び順だけでも探せる。件数の上限も効く
+    assert len(paths("--order", "mtime", "--limit", "1")) == 1
+    # 表では、名前の [1] を書式として読ませない
+    assert main([*base, "search", "--under", "sub"]) == 0
+    assert "[1].txt" in capsys.readouterr().out
+    # 一緒に使えない条件・不正な日付は、エラーの終了コードにする
+    assert main([*base, "search", "--untagged", "--tag", "x"]) == 2
+    assert main([*base, "search", "--after", "2026-99-01"]) == 2
+    assert main([*base, "search", "--under", "../x"]) == 2
+
+
+def test_utf16_nfd_names_and_phonetics(conn: sqlite3.Connection, root_id: int, root: Path) -> None:
+    """UTF-16 の本文・濁点の分かれた名前・Excel のふりがなを、正しく扱う。"""
+    import unicodedata
+
+    from tag_keeper import extract, fulltext, officeview, organize
+
+    # UTF-16（途中で切れたものも）
+    data = "請求書,金額\n株式会社,100\n".encode("utf-16")
+    assert extract._decode(data).startswith("請求書,金額")
+    assert extract._decode(data[:-1], truncated=True).startswith("請求書,金額")
+    # 濁点の分かれた名前（Mac で作った zip など）
+    write(root / unicodedata.normalize("NFD", "データ") / unicodedata.normalize("NFD", "がぞうガイド.txt"))
+    scan_root(conn, root_id, root, SafetyConfig())
+    for word in ("がぞう", "ガイド", "データ"):
+        assert len(fulltext.find_entries(conn, root_id, words=[word])) == 1
+    top, files = organize.find_inbox(conn, root_id, [], [], ["データ"])
+    assert len(top) == 1 and len(files) == 1
+    # ふりがな
+    from xml.etree import ElementTree as ET
+
+    ns = officeview.NS["s"]
+    si = f'<si xmlns="{ns}"><r><t>請求</t></r><r><t>書</t></r><rPh sb="0" eb="3"><t>セイキュウショ</t></rPh><phoneticPr fontId="1"/></si>'
+    assert officeview._si_text(ET.fromstring(si)) == "請求書"
+    assert extract._PHONETIC.sub("", si).count("セイ") == 0
+
+
+def test_dates_out_of_range_are_value_errors(conn: sqlite3.Connection, root_id: int) -> None:
+    from tag_keeper.fulltext import find_entries
+
+    for cond in ({"before": "9999-12-31"}, {"after": "0001-01-01"}):
+        with pytest.raises(ValueError):
+            find_entries(conn, root_id, **cond)

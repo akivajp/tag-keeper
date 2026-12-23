@@ -24,6 +24,7 @@ from typing import Any
 
 from tag_keeper import __version__, rules
 from tag_keeper.catalog import connect, last_scan, utcnow
+from tag_keeper.decisions import DecisionLog
 from tag_keeper.config import Config, ConfigError, RootConfig, load_config
 from tag_keeper.fulltext import KINDS, ORDERS, find_entries, query_terms, snippets
 from tag_keeper.plan import (
@@ -35,6 +36,7 @@ from tag_keeper.plan import (
     PlanOp,
     RunResult,
     SnapshotError,
+    pending_restores,
     Snapper,
     apply_plan,
     fingerprint,
@@ -200,7 +202,8 @@ class AgentTools:
             raise ValueError(f"並び順が不正です: {order}（使えるもの: mtime・added・空）")
         limit = max(1, min(int(limit), MAX_RESULTS))
         offset = max(0, int(offset))
-        under_rel = clean_relpath(under)
+        # 場所は、ルートを指定していれば絶対パスでもよい（ほかのツールと同じ）
+        under_rel = self._relpath(self._root(config, root), under, must_exist=False) if root else clean_relpath(under)
         terms = query_terms(text)
         roots = [self._root(config, root)] if root else list(config.roots)
         # 当てはまったもの（ルート名, パス, 行）。並び順はルートの順のあと、各ルートの中で order の順
@@ -409,6 +412,10 @@ class AgentTools:
         checked = [
             ([self._relpath(rc, p) for p in _nonempty(ps, "paths")], _nonempty(ts, "tags")) for ps, ts in groups
         ]
+        # タグの名前も、付け始める前に確かめる
+        for _rels, ts in checked:
+            for tag in ts:
+                normalize_tag(tag)
         added: dict[str, int] = {}
         touched: list[str] = []
         for rels, ts in checked:
@@ -565,6 +572,7 @@ class AgentTools:
         config = self._config()
         if not journal_path(self._journal_dir, plan_id).exists():
             raise ValueError(f"実行記録がありません: {plan_id}")
+        items = pending_restores(journal_path(self._journal_dir, plan_id))
         conn = connect(self.db_path)
         try:
             result = undo_plan(
@@ -574,6 +582,9 @@ class AgentTools:
             )
         finally:
             conn.close()
+        if any(it.kind == ACTION_MOVE for it in items):
+            # 提案を採用して動かしたものなら、その判断も取り消す（次の提案の例に使わないように。Web の画面と同じ）
+            DecisionLog(Path(self.db_path).parent / "decisions").revert(plan_id)
         log.info("エージェントがプランを取り消しました: %s（戻した %d 件）", plan_id, len(result.done))
         return {"plan_id": plan_id, **_outcomes(result, "restored")}
 
@@ -739,7 +750,7 @@ def build_server(tools: AgentTools) -> Any:
             attrs: 属性の条件（「名前」で付いているもの、「名前=値」「名前>=値」「名前<値」など。文字の属性の = は部分一致）。
             under: このフォルダの配下だけ（ルートからの相対パス）。
             after: この日（YYYY-MM-DD）以降に更新されたもの。
-            before: この日（YYYY-MM-DD）より前に更新されたもの。
+            before: この日（YYYY-MM-DD。その日を含む）までに更新されたもの。
             min_size: この大きさ（バイト）以上。
             max_size: この大きさ（バイト）以下。
             folders: フォルダも結果に含める。
