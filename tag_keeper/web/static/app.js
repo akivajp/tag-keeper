@@ -223,7 +223,7 @@ function syncProgressView(p) {
   if (!total && st.listed) figures.push(h('span', {}, t('一覧 {n} 件', { n: num(st.listed) })));
   if (st.bytes_total && st.bytes_total !== '0 B') {
     figures.push(h('span', {}, t('転送 {done} / {total}', { done: st.bytes_done, total: st.bytes_total })));
-    if (st.speed && st.speed !== '0 B/s') figures.push(h('span', {}, t('速さ {rate}/秒', { rate: st.speed.replace(/\/s$/, '') })));
+    if (st.speed && st.speed !== '0 B/s') figures.push(h('span', {}, t('速度 {rate}/秒', { rate: st.speed.replace(/\/s$/, '') })));
     if (st.eta && st.eta !== '-') figures.push(h('span', {}, t('転送の残り {eta}', { eta: st.eta })));
   }
   if (st.elapsed) figures.push(h('span', { class: 'muted' }, t('経過 {elapsed}', { elapsed: st.elapsed })));
@@ -356,7 +356,7 @@ function renderJob() {
       bar = h('div', { class: 'bar indeterminate' }, h('div'));
       if (cur.done) figures.push(h('span', {}, fmt(cur.done)));
     }
-    if (cur.rate > 0 && job.status === 'running') figures.push(h('span', {}, t('速さ {rate}/秒', { rate: isBytes ? size(cur.rate) : num(Math.round(cur.rate)) + ' ' + t(cur.unit) })));
+    if (cur.rate > 0 && job.status === 'running') figures.push(h('span', {}, t('速度 {rate}/秒', { rate: isBytes ? size(cur.rate) : num(Math.round(cur.rate)) + ' ' + t(cur.unit) })));
     if (cur.eta !== null && cur.eta !== undefined && job.status === 'running') figures.push(h('span', {}, t('残り {eta}', { eta: dur(cur.eta) })));
   }
   figures.push(h('span', { class: 'muted' }, t('経過 {elapsed}', { elapsed: dur(job.elapsed) })));
@@ -462,10 +462,16 @@ async function pageRoots(main) {
   });
   setChildren(main, 
     h('h1', {}, 'ルート'),
-    st.roots.length ? null : h('div', { class: 'alert warn' },
-      t('設定ファイル（{path}）に [[roots]] がありません。', { path: st.config_path })),
+    // まだ何も登録していないとき（初めて開いたとき）は、書き方を見せる
+    st.roots.length ? null : h('section', { class: 'card' },
+      h('h2', {}, '管理するフォルダを登録する'),
+      h('p', {}, t('設定ファイル（{path}）に、管理したいフォルダを次のように書いて保存し、この画面を再読み込みしてください。ファイルが無ければ作ります。', { path: st.config_path })),
+      h('pre', { class: 'example' }, '[[roots]]\nname = "documents"\npath = "~/Documents"'),
+      h('p', { class: 'muted' }, '読み込んだら「最新にする」を押すと、ファイルの一覧を作ります。フォルダの中には何も書き込みません。')),
     ...cards,
-    h('p', { class: 'muted' }, t('設定: {config} ／ 隔離先: {quarantine} ／ スナップショット: {snapper} ／ v{version}', { config: st.config_path, quarantine: st.quarantine_dir, snapper: st.snapper_config || t('撮らない'), version: st.version })),
+    h('dl', { class: 'env' },
+      [['設定ファイル', st.config_path], ['隔離先', st.quarantine_dir], ['スナップショット', st.snapper_config ? `snapper: ${st.snapper_config}` : t('撮らない')], ['バージョン', st.version]]
+        .map(([k, v]) => h('div', {}, h('dt', {}, k), h('dd', { translate: 'no' }, v)))),
   );
 }
 
@@ -493,7 +499,7 @@ function snapwatchBlock(root) {
         a.examples.length ? h('div', { class: 'muted small path' }, a.examples.join('、')) : null,
         h('div', { class: 'buttons' },
           d.snapper ? h('button', { class: 'small primary', onclick: () => call('protect', { snapshot: a.older }, t('#{n} を残すようにしました', { n: a.older })) }, t('#{n} を残す（自動削除しない）', { n: a.older })) : null,
-          h('button', { class: 'small', onclick: () => call('dismiss', { newer: a.newer }) }, '問題ないので消す')))),
+          h('button', { class: 'small', onclick: () => call('dismiss', { newer: a.newer }) }, '問題なし（警告を閉じる）')))),
       h('details', { class: 'small' },
         h('summary', { class: 'muted' }, only ? t('スナップショットにだけ残る大きなファイル: {n} 件・{size}（{when} に調べた）', { n: num(only.total), size: size(only.total_bytes), when: when(only.checked_at) })
           : t('スナップショットにだけ残る大きなファイルを調べる')),
@@ -590,7 +596,7 @@ async function pageReview(main, rootArg) {
   const busy = jobRunning();
   setChildren(main,
     h('h1', {}, t('確認: {root}', { root })),
-    h('p', { class: 'muted' }, 'モデルが書類・画像から読み取った内容です。付けたいタグと属性を残して承認すると、出所「ai」として付きます。却下したものは、もう出しません。'),
+    h('p', { class: 'muted' }, 'モデルが書類・画像から読み取った内容です。付けたいタグと属性だけを残して承認してください（出所は「ai」と記録します）。却下したものは、次から表示しません。'),
     !data.allow_cloud ? h('div', { class: 'alert info' }, 'このルートは内容を外部へ送らない設定なので、手元のモデルで読み取ります。') : null,
     h('div', { class: 'toolbar' },
       h('button', { class: 'primary', disabled: busy || !data.unread, onclick: () => startJob(`/api/analyze/${enc(root)}`, { limit: 20 }) },
@@ -598,7 +604,7 @@ async function pageReview(main, rootArg) {
       data.items.length ? [
         h('button', { onclick: () => decide(selected(), 'accept') }, '選んだものを承認'),
         h('button', { onclick: () => decide(selected(), 'reject') }, '選んだものを却下')] : null),
-    h('p', { class: 'muted small' }, data.auto ? '新しい書類・画像は、裏で自動で読み取ります（[ai] auto）。' : '自動では読み取りません（設定の [ai] auto = true で、裏で読み取ります）。'),
+    h('p', { class: 'muted small' }, data.auto ? '新しい書類・画像は自動で読み取ります（設定の [ai] auto）。' : '自動では読み取りません（設定で [ai] auto = true にすると、自動で読み取ります）。'),
     cards.length ? cards : h('p', { class: 'muted' }, '確認待ちのものはありません。'));
 }
 
@@ -692,7 +698,7 @@ async function pageReport(main, root) {
       stat('ハッシュ計算済み', num(r.hashed_files)),
       stat('候補', t('{n} 件・{size}', { n: num(r.findings.length), size: size(sum(r.findings, 'size')) }))),
     form,
-    h('h2', {}, '置く価値の薄いものの候補'),
+    h('h2', {}, '整理の候補'),
     ...groups,
     dup,
     ...structure,
@@ -873,7 +879,12 @@ async function pagePlan(main, id) {
     ];
     if (await confirmDialog('プランを実行しますか？', body, '実行する')) {
       clearTimeout(saveTimer);
-      await api(`/api/plans/${enc(id)}/skips`, { skip: [...skip] }).catch(() => {});
+      // 除外の選択を保存できなければ実行しない（除外したはずのものまで動かしてしまうため）
+      try { await api(`/api/plans/${enc(id)}/skips`, { skip: [...skip] }); }
+      catch (e) {
+        toast(t('除外の選択を保存できなかったので、実行しませんでした: {error}', { error: e.message }), 'danger');
+        return;
+      }
       startJob(`/api/plans/${enc(id)}/apply`);
     }
   }
@@ -970,6 +981,19 @@ function restoreField(container, field) {
   try { if (field.start !== null) el.setSelectionRange(field.start, field.end); } catch { /* 選択範囲を持たない種類 */ }
 }
 
+/** ブラウザのタブの名前を、今の画面の見出し（ファイルの画面では開いているフォルダ）にする。 */
+function setPageTitle(view) {
+  const head = view.querySelector('h1') || view.querySelector('.crumbs a:last-of-type');
+  const text = head ? translateString(head.textContent.trim()) : '';
+  document.title = text ? `${text} - tag-keeper` : 'tag-keeper';
+}
+
+function pageNotFound(main) {
+  setChildren(main, h('h1', {}, '画面が見つかりません'),
+    h('p', { class: 'muted' }, 'この URL の画面はありません。上のメニューから選んでください。'),
+    h('p', {}, h('a', { href: '#/' }, 'ルートの一覧に戻る')));
+}
+
 async function route() {
   const main = document.getElementById('main');
   // # の後ろは「パス?問い合わせ」（例: #/browse/onedrive/99_Inbox?at=17533）
@@ -979,8 +1003,12 @@ async function route() {
   // #/tags は前の版の URL（ブックマーク）のため。検索の画面を開く
   const navOf = { report: 'roots', relink: 'roots', browse: 'browse', organize: 'organize', search: 'search', tags: 'search', review: 'review', plans: 'plans' };
   // 並び順を選んだ検索は「最近」のビューとして、上部の「最近」を選んだ状態にする
-  const navKey = parts[0] === 'search' && params.get('order') ? 'recent' : (navOf[parts[0]] || 'roots');
-  document.querySelectorAll('[data-nav]').forEach((a) => a.classList.toggle('active', navKey === a.dataset.nav));
+  const navKey = parts[0] === 'search' && params.get('order') ? 'recent' : (parts.length ? navOf[parts[0]] || '' : 'roots');
+  document.querySelectorAll('[data-nav]').forEach((a) => {
+    const on = navKey === a.dataset.nav;
+    a.classList.toggle('active', on);
+    if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+  });
   // 検索の画面は、条件を1つ変えるたびに URL を変えて描き直す。その間に次の欄へ入力を始めていても、
   // 文字とフォーカスが消えないよう、描き直した画面の同じ欄に引き継ぐ
   const kind = parts[0] === 'tags' ? 'search' : (parts[0] || '');
@@ -995,7 +1023,8 @@ async function route() {
   else if (parts[0] === 'review') render = (view) => pageReview(view, parts[1]);
   else if (parts[0] === 'plans' && parts[1]) render = (view) => pagePlan(view, parts[1]);
   else if (parts[0] === 'plans') render = (view) => pagePlans(view);
-  else render = (view) => pageRoots(view);
+  else if (!parts.length) render = (view) => pageRoots(view);
+  else render = (view) => pageNotFound(view);
   app.render = async () => {
     // 描画ごとに別の入れ物に描き、最初に中身が入ったときに画面のものと差し替える。
     // 前の描画（遅い応答を待っていた別のフォルダ・別の画面）が後から終わっても、外した入れ物に描くだけで、
@@ -1009,6 +1038,7 @@ async function route() {
       const field = carry ? focusedField(main) : null;
       main.replaceChildren(view);
       if (field) restoreField(view, field);
+      setPageTitle(view);
     };
     view.onFirstFill = show;
     app.renderedWhileBusy = jobRunning();

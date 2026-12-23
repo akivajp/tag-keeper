@@ -56,7 +56,7 @@ function splitPane(key, left, right, defaultPct = 55) {
   const storeKey = `tag-keeper-split-${key}`;
   const clamp = (v) => Math.min(80, Math.max(20, v));
   let pct = clamp(Number(loadLocal(storeKey, defaultPct)) || defaultPct);
-  const box = h('div', { class: 'browse' });
+  const box = h('div', { class: `browse split-${key}` });
   const apply = () => box.style.setProperty('--split', `${pct}%`);
   const handle = h('div', {
     class: 'splitter', role: 'separator', tabindex: '0', 'aria-orientation': 'vertical',
@@ -116,9 +116,18 @@ function sortState(key, def) {
 
 /** 並べ替えのできる見出し。押すと項目を選び、同じ項目をもう一度押すと向きを変える。 */
 function sortHeader(label, field, state, onChange, cls = '') {
-  const arrow = state.field === field ? (state.dir === 'asc' ? '▲' : '▼') : '';
-  return h('th', { class: `sortable ${cls}`, title: t('押すと並べ替え'), onclick: () => { state.toggle(field); onChange(); } },
-    label, arrow ? h('span', { class: 'arrow' }, arrow) : null);
+  const on = state.field === field;
+  const arrow = on ? (state.dir === 'asc' ? '▲' : '▼') : '';
+  const click = (e) => {
+    const table = e.currentTarget.closest('table');
+    state.toggle(field);
+    onChange();
+    // 見出しは描き直されるので、押した見出しにフォーカスを戻す（キーボードで続けて向きを変えられるように）
+    if (table) table.querySelector(`[data-sort="${field}"]`)?.focus({ preventScroll: true });
+  };
+  return h('th', { class: `sortable ${cls}`, 'aria-sort': on ? (state.dir === 'asc' ? 'ascending' : 'descending') : null },
+    h('button', { type: 'button', class: 'sort-button', 'data-sort': field, title: t('押すと並べ替え'), onclick: click },
+      label, arrow ? h('span', { class: 'arrow', 'aria-hidden': 'true' }, arrow) : null));
 }
 
 /** 項目ごとの値の取り出し方で並べ替える（値が同じなら名前の自然な順）。 */
@@ -143,7 +152,9 @@ async function pageBrowse(main, root, path, params) {
   const at = params.get('at') || '';
   const q = new URLSearchParams({ root, path });
   if (at) q.set('snapshot', at);
-  const [data, datalist] = await Promise.all([api(`/api/browse?${q}`), tagDatalist(), models.load()]);
+  // モデルの一覧は ollama などへの問い合わせで時間がかかることがあるので、ここでは待たない（使うところで待つ）
+  models.load();
+  const [data, datalist] = await Promise.all([api(`/api/browse?${q}`), tagDatalist()]);
   if (!snapshotCache[root]) {
     try { snapshotCache[root] = (await api(`/api/snapshots?root=${enc(root)}`)).snapshots; }
     catch { snapshotCache[root] = []; }
@@ -218,7 +229,7 @@ async function pageBrowse(main, root, path, params) {
         h('td', {}, box),
         h('td', { class: 'path' }, name,
           e.inbox && !(e.dir_type && e.dir_type.type === 'inbox') ? [' ', h('span', { class: 'badge warn' }, '受け皿')] : null,
-          e.dir_type ? [' ', h('span', { class: `badge ${e.dir_type.how === 'set' ? 'info' : ''}`, title: e.dir_type.how === 'set' ? t('付けた型') : t('推定: {why}', { why: e.dir_type.source }) }, t(e.dir_type.label))] : null,
+          e.dir_type ? [' ', h('span', { class: `badge ${e.dir_type.how === 'set' ? 'info' : ''}`, title: e.dir_type.how === 'set' ? t('指定した型') : t('推定: {why}', { why: e.dir_type.source }) }, t(e.dir_type.label))] : null,
           e.exists_now === false ? [' ', h('span', { class: 'badge danger' }, '今は無い')] : null),
         h('td', { class: 'hide-narrow' }, h('div', { class: 'chips' }, e.tags.map((tg) => h('span', { class: 'chip' }, tg)))),
         h('td', { class: 'num' }, e.is_dir ? '' : size(e.size)),
@@ -295,11 +306,17 @@ async function pageBrowse(main, root, path, params) {
     }
     if (live) {
       // 既存のデータへの提案は、押したときだけ作る（受け皿の外のファイルを勝手に読ませないため）
-      const sugHolder = h('div', {}, h('button', {
-        onclick: () => setChildren(sugHolder, suggestionPanel(root, rel, {
-          auto: true, onAccept: () => toast('採用リストは「整理」の画面からまとめて実行できます'),
-        })),
-      }, t('このファイルの整理の提案を出す（{model}）', { model: models.current() || t('既定のモデル') })));
+      const sugLabel = () => t('このファイルの整理の提案を出す（{model}）', { model: models.current() || t('既定のモデル') });
+      const sugButton = h('button', {
+        onclick: async () => {
+          await models.load();
+          setChildren(sugHolder, suggestionPanel(root, rel, {
+            auto: true, onAccept: () => toast('採用リストは「整理」の画面からまとめて実行できます'),
+          }));
+        },
+      }, sugLabel());
+      models.load().then(() => { sugButton.textContent = sugLabel(); });
+      const sugHolder = h('div', {}, sugButton);
       parts.push(h('h3', {}, '整理の提案'), sugHolder);
       // 書類・画像の読み取り（結果は「確認」の画面に出る）
       parts.push(h('div', { class: 'buttons' }, h('button', { class: 'small', onclick: async () => {
@@ -473,7 +490,7 @@ async function runFileOp(root, op, items, extra = {}) {
     const holder = document.getElementById('alerts');
     // お知らせは最新の1つだけ残す（続けて操作しても積み重ならないように）
     holder.querySelectorAll('.fileop-note').forEach((n) => n.remove());
-    const note = h('div', { class: 'alert info fileop-note' }, { rename: '名前を変えています。', move: '移動しています。' }[op] || '隔離フォルダへ移しています。', '取り消すには ', link, ' から。');
+    const note = h('div', { class: 'alert info fileop-note' }, { rename: '名前を変えています。', move: '移動しています。' }[op] || '隔離フォルダへ移しています。', '取り消しは ', link, ' からできます。');
     holder.prepend(note);
     setTimeout(() => note.remove(), 15000);
     return true;
@@ -488,6 +505,7 @@ async function renameDialog(root, rel, isDir) {
     type: 'button',
     onclick: async () => {
       try {
+        await models.load();
         const q = new URLSearchParams({ root, path: rel, model: models.current() });
         const { suggestion } = await api(`/api/suggestion?${q}`);
         if (suggestion) input.value = suggestion.new_name;
@@ -567,7 +585,7 @@ function mediaPreview(ctx, name) {
     }
     if (st.state === 'error') {
       setChildren(holder, h('div', { class: 'alert warn' }, t('再生用に変換できませんでした: {error}', { error: st.error })),
-        h('button', { class: 'small', onclick: () => poll(true) }, t('もう一度')));
+        h('button', { class: 'small', onclick: () => poll(true) }, t('再試行')));
       return;
     }
     const pct = Math.round(st.progress * 100);
@@ -597,21 +615,37 @@ function officePreview(ctx, name) {
   const tabs = h('div', { class: 'buttons office-tabs' });
   const box = h('div', {}, tabs, holder);
 
-  async function showStructure() {
-    setChildren(holder, h('p', { class: 'muted' }, t('読み込み中…')));
-    try { setChildren(holder, renderOffice(await api(`/api/office?${q}`), (part) => `/api/office/image?${q}&part=${enc(part)}`)); }
-    catch (e) { setChildren(holder, h('p', { class: 'muted' }, t('この種類はプレビューできません。'), ' ', e.message)); }
+  // 表示の切り替えの世代（変換を待つ間に別の表示へ切り替えられたら、後から来た結果で上書きしない）
+  let gen = 0;
+  async function showStructure(notice = null) {
+    const my = ++gen;
+    setChildren(holder, notice, h('p', { class: 'muted' }, t('読み込み中…')));
+    let view;
+    try { view = renderOffice(await api(`/api/office?${q}`), (part) => `/api/office/image?${q}&part=${enc(part)}`); }
+    catch (e) { view = h('p', { class: 'muted' }, t('この種類はプレビューできません。'), ' ', e.message); }
+    if (my === gen) setChildren(holder, notice, view);
   }
-  function showPdf() {
-    setChildren(holder, h('p', { class: 'muted small' }, t('PDF に変換しています（初回は少しかかります）…')),
-      h('iframe', { class: 'preview pdf', src: `/api/office/pdf?${q}`, title: name }));
+  async function showPdf() {
+    const my = ++gen;
+    const url = `/api/office/pdf?${q}`;
+    setChildren(holder, h('p', { class: 'muted small' }, t('PDF に変換しています（初回は少しかかります）…')));
+    // 変換の失敗を枠の中の JSON として見せないよう、先に変換させる（できた PDF はサーバーが保存しているので、枠の読み込みはすぐ終わる）
+    let error = '';
+    try {
+      const res = await fetch(url);
+      if (res.ok) res.body?.cancel();
+      else error = (await res.json().catch(() => null))?.error || `${res.status} ${res.statusText}`;
+    } catch (e) { error = e.message; }
+    if (my !== gen) return;
+    if (error) showStructure(h('p', { class: 'muted small' }, t('レイアウトどおりには表示できないので、文字と表だけを表示しています（{error}）。', { error })));
+    else setChildren(holder, h('iframe', { class: 'preview pdf', src: url, title: name }));
   }
   (async () => {
     const st = app.state || await refreshState().catch(() => null);
     if (st && st.office_pdf) {
       setChildren(tabs,
         h('button', { class: 'small', onclick: showPdf }, t('レイアウトどおり（PDF）')),
-        h('button', { class: 'small', onclick: showStructure }, t('文字と表だけ（速い）')));
+        h('button', { class: 'small', onclick: () => showStructure() }, t('文字と表だけ（速い）')));
       showPdf();
     } else {
       showStructure();
@@ -728,8 +762,8 @@ async function indexStatus(root) {
   parts.push(st.ocr ? t('OCR: 使える（{lang}）', { lang: st.ocr })
     : st.ocr_enabled ? t('OCR: tesseract が無いので使えません') : t('OCR: 使わない設定'));
   if (st.waiting_ocr) parts.push(t('OCR を待っているスキャン {n} 件', { n: num(st.waiting_ocr) }));
-  if (!st.enabled) parts.push(t('裏での抽出は止めてあります（[extract] enabled）'));
-  else if (!st.running) parts.push(t('裏での抽出は Web の画面（serve）が動かします'));
+  if (!st.enabled) parts.push(t('本文の抽出は停止しています（設定の [extract] enabled）'));
+  else if (!st.running) parts.push(t('本文の抽出は、Web の画面（serve）が動いている間に進みます'));
   return h('p', { class: 'muted small' }, parts.join(' ／ '));
 }
 
@@ -838,7 +872,7 @@ function relationEditor(root, path, info, onChange) {
         h('button', { class: 'chip-x', title: t('関係を外す'), onclick: () => call({ from: r.path, to: path, kind: r.kind, op: 'remove' }) }, '×'))))
       : h('p', { class: 'muted small' }, '関係はまだありません。'),
     h('form', { class: 'inline', onsubmit: (e) => { e.preventDefault(); if (target.value.trim()) call({ from: path, to: target.value.trim(), kind: kind.value.trim() || '関連' }); } },
-      kind, target, h('button', {}, '関係を足す')));
+      kind, target, h('button', {}, '関係を追加')));
 }
 
 /** ディレクトリの型の説明（選択肢の下に出す）。 */
@@ -858,7 +892,7 @@ const DIR_TYPE_HELP = {
  */
 function dirMetaBlock(root, path, data) {
   const cur = data.dir.type;
-  const how = { set: t('付けた型'), inherited: t('{from} から継承', { from: cur.source || root }), inferred: t('推定: {why}', { why: cur.source }), none: '' }[cur.how];
+  const how = { set: t('指定した型'), inherited: t('{from} から継承', { from: cur.source || root }), inferred: t('推定: {why}', { why: cur.source }), none: '' }[cur.how];
   const select = h('select', {
     'aria-label': t('このフォルダの型'),
     onchange: async (e) => {
@@ -1072,11 +1106,11 @@ async function pageTags(main, params) {
         h('h3', {}, '別名'),
         h('p', { class: 'muted small' }, t('別名で付けても探しても、「{tag}」として扱います。既に使われている名前を別名にすると、このタグにまとめます。', { tag: x.tag })),
         h('div', { class: 'chips' }, (info.aliases || []).map((a) => tagChip(a, () => call('/api/tags/alias', { alias: a, op: 'remove' })))),
-        h('form', { class: 'inline', onsubmit: (e) => { e.preventDefault(); if (aliasIn.value.trim()) call('/api/tags/alias', { tag: x.tag, alias: aliasIn.value.trim() }); } }, aliasIn, h('button', {}, '足す')),
+        h('form', { class: 'inline', onsubmit: (e) => { e.preventDefault(); if (aliasIn.value.trim()) call('/api/tags/alias', { tag: x.tag, alias: aliasIn.value.trim() }); } }, aliasIn, h('button', {}, '追加')),
         h('h3', {}, '親のタグ'),
         h('p', { class: 'muted small' }, t('「{tag}」が付いたものは、親のタグで探しても見つかります。', { tag: x.tag })),
         h('div', { class: 'chips' }, (info.parents || []).map((p) => tagChip(p, () => call('/api/tags/parent', { tag: x.tag, parent: p, op: 'remove' })))),
-        h('form', { class: 'inline', onsubmit: (e) => { e.preventDefault(); if (parentIn.value.trim()) call('/api/tags/parent', { tag: x.tag, parent: parentIn.value.trim() }); } }, parentIn, h('button', {}, '足す')),
+        h('form', { class: 'inline', onsubmit: (e) => { e.preventDefault(); if (parentIn.value.trim()) call('/api/tags/parent', { tag: x.tag, parent: parentIn.value.trim() }); } }, parentIn, h('button', {}, '追加')),
         (info.children || []).length ? [h('h3', {}, '子のタグ'), h('div', { class: 'chips' }, info.children.map((c) => h('span', { class: 'chip', translate: 'no' }, c)))] : null);
     }
     render();
@@ -1138,7 +1172,7 @@ async function pageTags(main, params) {
     const ok = await confirmDialog(t('属性の定義を消しますか？'),
       h('p', {}, t('「{name}」の定義と、付いている {n} 件の値を外します。ファイル自体には何もしません。', { name: d.name, n: d.count })), t('削除する'), true);
     if (!ok) return;
-    try { await api('/api/attrs/defs', { name: d.name, op: 'remove' }); state.attrs = state.attrs.filter((c) => !c.startsWith(d.name)); go(); app.render(); }
+    try { await api('/api/attrs/defs', { name: d.name, op: 'remove' }); state.attrs = state.attrs.filter((c) => c.split(/[<>=]/)[0] !== d.name); go(); app.render(); }
     catch (e) { toast(e.message, 'danger'); }
   }
 
@@ -1191,7 +1225,9 @@ async function pageTags(main, params) {
       h('button', { class: 'chip-x', title: t('保存した検索を消す'), onclick: async () => { try { await api('/api/searches', { name: sv.name, op: 'delete' }); app.render(); } catch (e) { toast(e.message, 'danger'); } } }, '🗑'));
   }) : h('p', { class: 'muted small' }, t('条件を入れて「この条件を保存」を押すと、作業リストとしてここに並びます。')));
 
-  const left = h('div', {},
+  const wide = window.matchMedia('(min-width: 901px)');
+  const left = h('details', { class: 'side-panel', open: wide.matches },
+    h('summary', {}, '保存した検索・タグ・属性'),
     h('div', { class: 'card' }, h('h2', {}, '保存した検索'), savedList),
     h('div', { class: 'card' },
       h('h2', {}, 'タグ'),
@@ -1221,18 +1257,18 @@ async function pageTags(main, params) {
         SEARCH_ORDERS.map(([v, label]) => h('option', { value: v, selected: state.order === v }, t(label)))),
       h('label', { class: 'small' }, h('input', { type: 'checkbox', checked: state.folders, onchange: (e) => { state.folders = e.target.checked; go(); } }), ' ', t('フォルダも出す')),
       h('label', { class: 'small', title: t('タグが1つも効いていないもの（未整理）だけを出します。フォルダから継承したタグも数えます。') },
-        h('input', { type: 'checkbox', checked: state.untagged, onchange: (e) => { state.untagged = e.target.checked; if (state.untagged) state.include = []; go(); } }), ' ', t('タグ無しだけ')),
+        h('input', { type: 'checkbox', checked: state.untagged, onchange: (e) => { state.untagged = e.target.checked; if (state.untagged) state.include = []; go(); } }), ' ', t('タグなしだけ')),
       h('button', { class: 'small', onclick: () => { Object.assign(state, searchState(new URLSearchParams())); go(); } }, t('条件を消す')),
       searchHasCondition(state) ? h('button', { class: 'small', onclick: saveSearchDialog }, t('この条件を保存…')) : null),
     h('details', { class: 'narrow', open: !!narrowed },
-      h('summary', { class: 'muted small' }, t('場所・更新日・大きさ・そのほか')),
+      h('summary', { class: 'muted small' }, t('場所・更新日・サイズなど')),
       h('div', { class: 'toolbar' },
         folderList,
         h('input', { type: 'search', list: `folders-${enc(root)}`, placeholder: t('このフォルダの中だけ'), value: state.under,
           oninput: (e) => folderSuggest(root, e.target.value), onchange: (e) => { state.under = e.target.value.trim().replace(/^\/+|\/+$/g, ''); go(); } }),
         h('label', { class: 'small' }, t('更新日'), ' ', h('input', { type: 'date', value: state.after, onchange: (e) => { state.after = e.target.value; go(); } }),
           ' 〜 ', h('input', { type: 'date', value: state.before, onchange: (e) => { state.before = e.target.value; go(); } })),
-        h('label', { class: 'small' }, t('大きさ'), ' ', h('input', { class: 'size-input', placeholder: t('例: 1MB'), value: state.min, onchange: (e) => { state.min = e.target.value.trim(); go(); } }),
+        h('label', { class: 'small' }, t('サイズ'), ' ', h('input', { class: 'size-input', placeholder: t('例: 1MB'), value: state.min, onchange: (e) => { state.min = e.target.value.trim(); go(); } }),
           ' 〜 ', h('input', { class: 'size-input', placeholder: t('例: 1GB'), value: state.max, onchange: (e) => { state.max = e.target.value.trim(); go(); } })),
         h('label', { class: 'small' }, h('input', { type: 'checkbox', checked: state.collapse, onchange: (e) => { state.collapse = e.target.checked; go(); } }), ' ', t('同じ内容をまとめる')),
         h('label', { class: 'small' }, h('input', { type: 'checkbox', checked: state.gone, onchange: (e) => { state.gone = e.target.checked; go(); } }), ' ', t('今は無いものも含める')),
@@ -1270,13 +1306,25 @@ async function pageTags(main, params) {
       const picked = new Set();
       // 「さらに読み込む」で増えるので、let にしておく
       let live = res.items.filter((x) => !x.gone_at);
-      const pickInfo = h('span', { class: 'muted small' });
-      const pickDelete = h('button', { class: 'small danger-outline', disabled: true, onclick: () => {
-        deleteDialog(root, live.filter((x) => picked.has(x.path)).map((x) => ({ path: x.path, is_dir: x.is_dir, size: x.size })));
-      } }, t('選んだものを削除…'));
+      const pickInfo = h('strong');
+      const pickHint = h('p', { class: 'muted small' }, t('チェックを付けると、まとめてタグ付け・移動・削除ができます。'));
+      const pickTag = h('input', { list: 'tag-options', placeholder: t('選んだものに付ける・外すタグ'), 'aria-label': t('選んだものに付ける・外すタグ') });
+      // 付け外しの後は探し直す（「タグなしだけ」などの条件から外れたものを、一覧から除くため）
+      const tagPicked = async (op) => { if (await editTags(root, [...picked], pickTag.value, op)) app.render(); };
+      // 選んだものへの操作の帯（1つも選んでいない間は出さない）
+      const pickBar = h('form', { class: 'toolbar pick-bar', hidden: true, onsubmit: (e) => { e.preventDefault(); tagPicked('add'); } },
+        pickInfo, pickTag,
+        h('button', { class: 'small primary' }, '付ける'),
+        h('button', { type: 'button', class: 'small', onclick: () => tagPicked('remove') }, '外す'),
+        h('button', { type: 'button', class: 'small', onclick: () => moveDialog(root, [...picked], state.under) }, '移動…'),
+        h('button', { type: 'button', class: 'small danger-outline', onclick: () => {
+          deleteDialog(root, live.filter((x) => picked.has(x.path)).map((x) => ({ path: x.path, is_dir: x.is_dir, size: x.size })));
+        } }, '削除…'),
+        h('button', { type: 'button', class: 'small', onclick: () => { picked.clear(); updatePicked(); renderRows(); } }, '選択を解除'));
       const updatePicked = () => {
-        pickInfo.textContent = picked.size ? t('{n} 件を選択中', { n: num(picked.size) }) : '';
-        pickDelete.disabled = !picked.size;
+        pickInfo.textContent = t('{n} 件を選択中', { n: num(picked.size) });
+        pickBar.hidden = !picked.size;
+        pickHint.hidden = !!picked.size || !live.length;
       };
       const renderRows = () => {
         setChildren(head,
@@ -1292,7 +1340,7 @@ async function pageTags(main, params) {
           return h('tr', { class: `clickable ${x.gone_at ? 'gone' : ''}`, onclick: () => showDetail(x) },
             h('td', { class: 'check', onclick: (e) => e.stopPropagation() }, h('input', { type: 'checkbox', disabled: !!x.gone_at, checked: picked.has(x.path), 'aria-label': name,
               onchange: (e) => { if (e.target.checked) picked.add(x.path); else picked.delete(x.path); updatePicked(); } })),
-            h('td', { class: 'path' }, x.is_dir ? '📁 ' : `${fileIcon(name)} `, name,
+            h('td', { class: 'path' }, x.is_dir ? '📁 ' : `${fileIcon(name)} `, h('a', { href: '#', class: 'row-link', onclick: (e) => e.preventDefault() }, name),
               x.gone_at ? [' ', h('span', { class: 'badge', title: t('{when} に見えなくなりました', { when: when(x.gone_at) }) }, '今は無い')] : null,
               // 本文で探したときは、一致したところの前後を見せる
               x.snippet ? h('div', { class: 'snippet muted small' }, highlight(x.snippet, state.text)) : null,
@@ -1311,7 +1359,10 @@ async function pageTags(main, params) {
             state.order === 'added' ? h('td', { class: 'num hide-narrow' }, x.added ? when(x.added) : '') : null);
         }));
       };
+      let detailGen = 0;
       const showDetail = async (x) => {
+        // 続けて別の行を選んだとき、先に選んだほうの遅い応答で上書きしない
+        const gen = ++detailGen;
         const name = x.path.split('/').pop();
         const parts = [h('h2', { class: 'path' }, name), h('div', { class: 'muted mono' }, x.path),
           h('div', { class: 'buttons' },
@@ -1320,19 +1371,36 @@ async function pageTags(main, params) {
             // 検索の結果から、そのまま続けて消せる（隔離フォルダへ移すだけで、プランの画面から戻せる）
             x.gone_at ? null : h('button', { class: 'small danger-outline', onclick: () => deleteDialog(root, [{ path: x.path, is_dir: x.is_dir, size: x.size }]) }, t('削除…')))];
         if (x.gone_at) {
-          parts.push(h('p', { class: 'muted' }, t('{when} に見えなくなりました。過去の版は、フォルダを開いて「この時点を見る」から探せます。', { when: when(x.gone_at) })));
+          parts.push(h('p', { class: 'muted' }, t('{when} に見えなくなりました。フォルダを開き、「時点」で過去の日時を選ぶと、以前の版を探せます。', { when: when(x.gone_at) })));
         } else {
-          // 属性はここでも付け替えられる（作業リストで対応状態を進めるなど）
+          // タグと属性はここでも付け替えられる（未整理のものに続けてタグを付ける、作業リストで対応状態を進めるなど）
           try {
             const info = await api(`/api/info?root=${enc(root)}&path=${enc(x.path)}`);
+            // 付け外しの後は、一覧を探し直さずに、この行と詳細だけを新しくする（続けて何個も付けられるように）
+            const retag = async (tag, op) => {
+              if (!await editTags(root, [x.path], tag, op)) return;
+              try { x.tags = (await api(`/api/info?root=${enc(root)}&path=${enc(x.path)}`)).tags; } catch { /* 表示が古いままになるだけ */ }
+              renderRows();
+              await showDetail(x);
+              if (op === 'add') detail.querySelector('.tag-add')?.focus();
+            };
+            const input = h('input', { class: 'tag-add', list: 'tag-options', placeholder: t('タグを付ける'), 'aria-label': t('タグを付ける') });
+            parts.push(h('h3', {}, 'タグ'),
+              h('div', { class: 'chips' },
+                info.tags.direct.map((tg) => tagChip(tg.tag, () => retag(tg.tag, 'remove'))),
+                info.tags.inherited.map((tg) => h('span', { class: 'chip inherited', title: t('{from} から継承', { from: tg.from || root }) }, tg.tag)),
+                (info.tags.implied || []).map((tg) => h('span', { class: 'chip implied', title: t('{via} の親', { via: tg.via }) }, tg.tag))),
+              h('form', { class: 'inline', onsubmit: (e) => { e.preventDefault(); retag(input.value, 'add'); } }, input, h('button', { class: 'small' }, '付ける')));
             if (info.attr_defs.length) parts.push(h('h3', {}, '属性'), attrEditor(root, x.path, info.attrs, info.attr_defs, () => app.render()));
           } catch (e) { /* 属性が読めなくてもプレビューは出す */ }
           if (!x.is_dir) parts.push(preview(fileUrl(root, x.path), name, x.size, { root, path: x.path }));
         }
+        if (gen !== detailGen) return;
         setChildren(detail, h('div', { class: 'card' }, parts));
         detail.scrollIntoView({ block: 'nearest' });
       };
       renderRows();
+      updatePicked();
       // 件数の表示と、続きを読むボタン（並び順を選んだときだけ。サーバーの並びの続きを足す）
       const countLine = h('p', { class: 'muted small' });
       const more = h('div', { class: 'buttons' });
@@ -1355,7 +1423,7 @@ async function pageTags(main, params) {
       renderCount();
       right.append(
         countLine,
-        h('div', { class: 'toolbar' }, pickDelete, pickInfo),
+        pickHint, pickBar,
         detail,
         h('div', { class: 'card table-wrap' }, h('table', {}, h('thead', {}, head), body)),
         more);
@@ -1390,8 +1458,11 @@ const cart = {
 /** 使うモデル（画面で選んだもの。無ければ設定の既定）。 */
 const models = {
   list: null,
+  loading: null,
   async load() {
-    if (!this.list) { try { this.list = await api('/api/models'); } catch { this.list = { default: '', models: [] }; } }
+    // 重ねて呼ばれても、問い合わせは1回だけにする
+    this.loading ||= api('/api/models').catch(() => ({ default: '', models: [] }));
+    this.list = await this.loading;
     return this.list;
   },
   current() { return loadLocal('tag-keeper-model', '') || (this.list && this.list.default) || ''; },
@@ -1464,7 +1535,7 @@ function suggestionPanel(root, path, { auto = true, onAccept = null } = {}) {
     if (!data.known) return h('div', { class: 'alert warn' }, 'カタログにまだありません。ルートを走査してから選んでください。');
     if (req && req.state === 'error') {
       return h('div', {}, h('div', { class: 'alert danger' }, t('提案を作れませんでした: {error}', { error: translateString(req.error) })),
-        h('button', { onclick: () => { requestSuggestions(root, [path], { force: true }); } }, 'もう一度'));
+        h('button', { onclick: () => { requestSuggestions(root, [path], { force: true }); } }, '再試行'));
     }
     if (req && (req.state === 'queued' || req.state === 'running')) {
       return h('div', { class: 'waiting' }, h('div', { class: 'bar indeterminate' }, h('div')),
@@ -1738,8 +1809,8 @@ async function pageOrganize(main, root) {
       h('input', { type: 'search', placeholder: '名前やフォルダで絞り込む', oninput: (e) => { filter = e.target.value; renderList(); } }),
       await modelSelect(() => app.render()),
       sortSelect,
-      toggle('auto', '選んだら提案を出す'), toggle('prefetch', '次の2件を先読み'), toggle('hideDone', '採用したものを隠す'),
-      h('button', { disabled: jobRunning() || !pending, title: '裏でまとめて作る（時間がかかります）', onclick: () => startJob(`/api/organize/${enc(root)}/suggest`, { model: models.current() }) }, t('残り {n} 件をまとめて提案', { n: num(pending) }))),
+      toggle('auto', '選ぶと自動で提案'), toggle('prefetch', '次の2件を先読み'), toggle('hideDone', '採用したものを隠す'),
+      h('button', { disabled: jobRunning() || !pending, title: 'バックグラウンドでまとめて作ります（時間がかかります）', onclick: () => startJob(`/api/organize/${enc(root)}/suggest`, { model: models.current() }) }, t('残り {n} 件をまとめて提案', { n: num(pending) }))),
     bar.el,
     splitPane('organize',
       h('div', { class: 'card table-wrap list' }, h('table', { class: 'flat' }, listBody)),

@@ -4,12 +4,15 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>tag-keeper</title>
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#1c2027">
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
   <header class="topbar">
-    <a href="#/" class="brand">tag-keeper</a>
-    <nav>
+    <a href="#/" class="brand"><img src="/static/favicon.svg" alt="" width="20" height="20">tag-keeper</a>
+    <nav aria-label="メニュー">
       <a href="#/" data-nav="roots">ルート</a>
       <a href="#/browse" data-nav="browse">ファイル</a>
       <a href="#/organize" data-nav="organize">整理</a>
@@ -28,7 +31,7 @@
     </div>
   </header>
   <!-- 同期を止めたままのプランなど、どの画面でも見せる警告 -->
-  <div id="alerts"></div>
+  <div id="alerts" role="status"></div>
   <main id="main"><p class="muted">読み込み中…</p></main>
   <!-- 動いている処理の進み具合（画面の下に固定） -->
   <section id="job" class="job" hidden></section>

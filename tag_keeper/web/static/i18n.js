@@ -8,21 +8,32 @@
 'use strict';
 
 const I18N_EN = {
+  // --- 検索の結果での一括操作・初回の案内・見つからない画面（0.28） ---
+  'チェックを付けると、まとめてタグ付け・移動・削除ができます。': 'Tick items to tag, move or delete them together.',
+  '選択を解除': 'Clear selection', '選んだものに付ける・外すタグ': 'Tag to add to or remove from the selection',
+  '保存した検索・タグ・属性': 'Saved searches, tags and attributes', 'メニュー': 'Menu',
+  '画面が見つかりません': 'Page not found', 'この URL の画面はありません。上のメニューから選んでください。': 'There is no page at this URL. Pick one from the menu above.',
+  '管理するフォルダを登録する': 'Register a folder to manage',
+  '設定ファイル（{path}）に、管理したいフォルダを次のように書いて保存し、この画面を再読み込みしてください。ファイルが無ければ作ります。':
+    'Add the folder you want to manage to the config file ({path}) as below, save it and reload this page. Create the file if it does not exist.',
+  '読み込んだら「最新にする」を押すと、ファイルの一覧を作ります。フォルダの中には何も書き込みません。':
+    'Then press “Refresh” to list the files. Nothing is written into the folder.',
+  '設定ファイル': 'Config file', '隔離先': 'Quarantine', 'スナップショット': 'Snapshots', 'バージョン': 'Version',
   '効いているファイル {files} 件（フォルダからの継承を含む）／直接付けたもの {count} 件': 'Applies to {files} files (including tags inherited from folders) / set directly on {count}',
   '＋ で検索に含め、⊘ で除きます。件数は、そのタグが効いているファイルの数です（フォルダからの継承を含む）。': 'Use + to include and ⊘ to exclude. The count is the number of files the tag applies to (including tags inherited from folders).',
   'タグが1つも効いていないもの（未整理）だけを出します。フォルダから継承したタグも数えます。': 'Shows only items with no tag at all (unsorted). Tags inherited from folders count as tags.',
-  'タグ無しだけ': 'Untagged only',
+  'タグなしだけ': 'Untagged only',
   'フォルダから継承したタグを見ず、ファイルやフォルダに直接付けたタグだけで探します。': 'Ignores tags inherited from folders and matches only tags set directly on the file or folder.',
   '直接付けたタグだけで探す': 'Match direct tags only',
   '最近': 'Recent', '最近の追加・更新': 'Recently added and modified', '並び順': 'Order', 'パスの順': 'By path',
   '更新が新しい順': 'Recently modified first', '追加が新しい順': 'Recently added first', '追加日時': 'Added', 'さらに読み込む': 'Load more',
   '更新・追加が新しい順を選ぶと、ほかの条件が無くても全ファイルを新しい順に並べます（フォルダの構造に関係なく）': 'Choosing a newest-first order lists every file newest first, even with no other condition (regardless of folder structure)',
   '最近の追加・更新を見るときは、並び順で「更新が新しい順」か「追加が新しい順」を選んでください。': 'To see recent additions and changes, choose "Recently modified first" or "Recently added first" as the order.',
-  '選んだものを削除…': 'Delete selected…', 'すべて選ぶ': 'Select all',
+  'すべて選ぶ': 'Select all',
   // --- 上部・共通 ---
   'ルート': 'Roots', 'ルート名': 'Root', 'ファイル': 'Files', '整理': 'Inbox', 'タグ': 'Tags', 'プラン': 'Plans',
   '読み込み中…': 'Loading…', 'やめる': 'Cancel', '実行する': 'Run', '閉じる': 'Close',
-  '実行中': 'Running', '完了': 'Done', '失敗': 'Failed', 'もう一度': 'Try again', '付ける': 'Add', '外す': 'Remove',
+  '実行中': 'Running', '完了': 'Done', '失敗': 'Failed', '再試行': 'Try again', '付ける': 'Add', '外す': 'Remove',
   'ダウンロード': 'Download', '新しいタブで開く': 'Open in a new tab', 'フォルダを開く': 'Open folder', 'プレビュー': 'Preview',
   '名前': 'Name', 'サイズ': 'Size', '更新日時': 'Modified', '状態': 'Status', 'パス': 'Path', '理由': 'Reason',
   '件数': 'Items', '容量': 'Size', 'フォルダ': 'Folders', '合計': 'Total', '作成': 'Created', '候補': 'Candidates',
@@ -56,9 +67,9 @@ const I18N_EN = {
   '転送の残り {eta}': 'Transfer {eta} left', 'エラー {n} 件': '{n} errors',
   '同期が終わりました: {root}': 'Sync finished: {root}', '同期が失敗しました: {root}: {message}': 'Sync failed: {root}: {message}',
   '同期を始めます: {root}': 'Starting sync: {root}', '今すぐ同期': 'Sync now',
-  '同期: cloud-sync（{service}）。整理プランを実行するときは、定期の同期を止めてから隔離・移動します。変更が多いときだけ、その場で削除を反映してから再開します（少なければ次の定期の同期に任せます）。': 'Sync: cloud-sync ({service}). When a plan is applied, the scheduled sync is stopped before items are quarantined or moved. Only a large change is reflected right away before the sync restarts; a small one is left to the next scheduled sync.',
+  '同期: cloud-sync（{service}）。整理プランを実行するときは、定期の同期を止めてから隔離・移動します。変更が多いときだけ、その場で削除を反映してから再開します（少なければ次の定期の同期に任せます）。': 'Sync: cloud-sync ({service}). When a plan is applied, the scheduled sync is stopped before items are quarantined or moved. A large change is synced right away before the schedule resumes; a small one waits for the next scheduled sync.',
   '最後に成功: {when}': 'Last success: {when}', '定期の同期は止まっています。': 'The scheduled sync is stopped.',
-  '実行すると、cloud-sync の定期の同期（{service}）を止め、動いている同期が終わるのを待って隔離・移動します。変更が多いときだけ、その場で削除をクラウドへ反映してから再開します（少なければ次の定期の同期に任せます）。': 'Running it stops the scheduled cloud-sync ({service}), waits for a running sync to finish, then quarantines or moves. Only a large change is reflected in the cloud right away before the sync restarts; a small one is left to the next scheduled sync.',
+  '実行すると、cloud-sync の定期の同期（{service}）を止め、動いている同期が終わるのを待って隔離・移動します。変更が多いときだけ、その場で削除をクラウドへ反映してから再開します（少なければ次の定期の同期に任せます）。': 'Running it stops the scheduled cloud-sync ({service}), waits for a running sync to finish, then quarantines or moves. A large change is synced to the cloud right away before the schedule resumes; a small one waits for the next scheduled sync.',
   '同期: 稼働中': 'Sync: running', '同期: 停止中': 'Sync: stopped', '同期: 失敗': 'Sync: failed', '同期: 状態を読めません': 'Sync: unknown state',
   '撮らない': 'none',
 
@@ -66,7 +77,7 @@ const I18N_EN = {
   'レポートを作っています…': 'Building the report…', 'プランを作る': 'Create a plan',
   '選んだカテゴリの候補を、隔離するプランにまとめます。作った後に1件ずつ外せます。ファイルはまだ動きません。':
     'Puts the candidates of the chosen categories into a plan that quarantines them. You can untick items afterwards. Nothing moves yet.',
-  'カテゴリを1つ以上選んでください': 'Choose at least one category', '置く価値の薄いものの候補': 'Probably not worth keeping',
+  'カテゴリを1つ以上選んでください': 'Choose at least one category', '整理の候補': 'Probably not worth keeping',
   '内容が同じファイル': 'Identical files', '要確認': 'Review',
 
   // --- プラン ---
@@ -91,12 +102,12 @@ const I18N_EN = {
     'Items leave the cloud but stay on this machine until you empty the quarantine folder. You can undo at any time',
   '取り消しますか？': 'Undo?', '元に戻す': 'Undo', 'プランを削除しますか？': 'Delete this plan?',
   'プランのファイルを消します。ファイル自体には何もしません。': 'Deletes the plan file. Your files are not touched.',
-  '削除する': 'Delete', '反映せずに同期を再開しますか？': 'Restart the sync without reflecting the deletions?',
-  '削除をクラウドに反映しないまま、常駐の同期を再開します。': 'Restarts the resident sync without reflecting the deletions in the cloud.',
+  '削除する': 'Delete', '反映せずに同期を再開しますか？': 'Restart the sync without sending the deletions?',
+  '削除をクラウドに反映しないまま、常駐の同期を再開します。': 'Restarts the background sync without sending the deletions to the cloud.',
   '大量削除のままなら、同期クライアントはまた止まります。状況を確かめた上で選んでください。': 'If the big deletion is still pending, the sync client will stop again. Check the situation first.',
-  '再開する': 'Restart', '削除をクラウドに反映できず、常駐の同期を止めたままです。': 'The deletions could not be reflected in the cloud; the resident sync is still stopped.',
-  '削除の反映を再試行': 'Retry reflecting deletions', '反映せずに同期を再開…': 'Restart sync without reflecting…',
-  '常駐の同期が止まったままです': 'The resident sync is still stopped', 'プランを開いて再試行する': 'Open the plan to retry',
+  '再開する': 'Restart', '削除をクラウドに反映できず、常駐の同期を止めたままです。': 'The deletions could not be sent to the cloud, so the background sync is still stopped.',
+  '削除の反映を再試行': 'Retry sending deletions', '反映せずに同期を再開…': 'Restart sync without sending them…',
+  '常駐の同期が止まったままです': 'The background sync is still stopped', 'プランを開いて再試行する': 'Open the plan to retry',
   'OK': 'OK', '隔離済み': 'Quarantined', '元に戻した': 'Restored',
 
   // --- ファイル ---
@@ -122,9 +133,9 @@ const I18N_EN = {
   '完全には消さず、隔離フォルダへ移します。同期しているクラウドからは消えますが、このマシンには隔離フォルダを空にするまで残り、プランの画面から元に戻せます。':
     'Nothing is deleted for good: items go to the quarantine folder. They leave the synced cloud but stay on this machine until you empty the quarantine folder, and you can restore them from the plan page.',
   '中身の多いフォルダは、同期クライアントの大量削除の安全装置で同期が止まらないよう、同期を一時停止してから反映します。':
-    'For folders with many items, the sync is paused and the deletion reflected first, so the sync client’s big-delete guard does not stop it.',
+    'For folders with many items, the sync is paused while the deletion is sent to the cloud, so the sync client’s big-delete guard does not stop it.',
   '/（中身ごと）': '/ (with contents)', '名前を変えています。': 'Renaming.', '隔離フォルダへ移しています。': 'Moving to quarantine.',
-  '取り消すには': 'To undo, open', 'プランの画面': 'the plan page', 'から。': '.',
+  '取り消しは': 'To undo, open', 'プランの画面': 'the plan page', 'からできます。': '.',
 
   // --- タグ ---
   'まだタグがありません。「ファイル」の画面で、ファイルやフォルダに付けられます。': 'No tags yet. Add them to files and folders on the Files page.',
@@ -133,8 +144,8 @@ const I18N_EN = {
 
   // --- 整理 ---
   '受け皿のフォルダを調べています…': 'Looking through the inboxes…', '名前やフォルダで絞り込む': 'Filter by name or folder',
-  '選んだら提案を出す': 'Suggest on select', '次の2件を先読み': 'Read the next two ahead', '採用したものを隠す': 'Hide accepted',
-  '裏でまとめて作る（時間がかかります）': 'Build them all in the background (slow)',
+  '選ぶと自動で提案': 'Suggest on select', '次の2件を先読み': 'Read the next two ahead', '採用したものを隠す': 'Hide accepted',
+  'バックグラウンドでまとめて作ります（時間がかかります）': 'Build them all in the background (slow)',
   '左の一覧からファイルを選ぶと、プレビューと提案（名前・移動先・タグ）を表示します。↑↓ か j / k で移動、名前の欄で Enter を押すと採用して次へ進みます。':
     'Pick a file on the left to see a preview and a suggestion (name, folder, tags). Move with ↑↓ or j / k; press Enter in the name field to accept and go to the next.',
   'ファイルを選ぶと、モデルが内容を読んで名前・移動先・タグを提案します。採用したものは採用リストにたまり、まとめて実行できます。':
@@ -147,7 +158,7 @@ const I18N_EN = {
   'その他のフォルダ…': 'Another folder…', 'フォルダのパスを入力（候補が出ます）': 'Type a folder path (suggestions appear)',
   '既存のタグ': 'Existing tag', '新しいタグ': 'New tag', '新規': 'New', '却下（次から提案しにくくなる）': 'Reject (suggested less from now on)',
   '自分でタグを付ける': 'Add your own tag', '採用リストに入れる': 'Add to accept list', 'Enter でも採用できます': 'Enter also accepts',
-  '作り直す': 'Redo', '作り直しています…': 'Redoing…', '日付は更新日から（書類の中に見つからなかった）': 'Date taken from the file (none found in the document)',
+  '作り直す': 'Redo', '作り直しています…': 'Redoing…', '日付は更新日から（書類の中に見つからなかった）': 'Date taken from the file’s modification time (none found in the document)',
   '名前を入れてください': 'Enter a name', '名前も場所も変わりません': 'Neither the name nor the folder changes',
   '同じ内容のファイルが既にあります:': 'Identical files already exist:', '採用リストは「整理」の画面からまとめて実行できます': 'Run the accept list from the Inbox page',
   '移動先に同じ名前があるもの・選んだ後に変わったものは飛ばします。実行の前後にスナップショットを撮り、プランの画面から取り消せます。':
@@ -162,6 +173,7 @@ const I18N_EN = {
 
   // --- クラウド・Office ---
   'OneDrive で開く': 'Open in OneDrive', 'ブラウザ版の Office で開く': 'Open in Office for the web',
+  'レイアウトどおりには表示できないので、文字と表だけを表示しています（{error}）。': 'Showing text and tables only, because the document could not be laid out ({error}).',
   'PDF に変換しています（初回は少しかかります）…': 'Converting to PDF (the first time takes a moment)…',
   'レイアウトどおり（PDF）': 'As laid out (PDF)', '文字と表だけ（速い）': 'Text and tables only (fast)',
   '表示しきれない部分は省いています': 'Some content is left out',
@@ -174,18 +186,18 @@ const I18N_EN = {
   'タグを削除しますか？': 'Delete this tag?', 'タグを削除': 'Delete tag', '名前空間なし': 'No namespace',
   '検索に含める': 'Include in the search', '検索から除く': 'Exclude from the search', '当てはまるタグがありません。': 'No matching tags.',
   // --- 検索の絞り込み・保存した検索・タグの辞書・属性（0.12） ---
-  '保存した検索': 'Saved searches', '属性': 'Attributes', '別名': 'Aliases', '親のタグ': 'Parent tags', '子のタグ': 'Child tags', '足す': 'Add',
+  '保存した検索': 'Saved searches', '属性': 'Attributes', '別名': 'Aliases', '親のタグ': 'Parent tags', '子のタグ': 'Child tags', '追加': 'Add',
   'タグ・属性': 'Tags and attributes',
   '条件を入れて「この条件を保存」を押すと、作業リストとしてここに並びます。': 'Enter some conditions and press “Save these conditions” to keep them here as a work list.',
   'この条件を保存…': 'Save these conditions…', 'この条件を保存する': 'Save these conditions', '保存する': 'Save',
   '保存した条件は、左の一覧から何度でも開けます（件数つき）。': 'Saved conditions can be opened again from the list on the left, with their counts.',
   '名前（例: 要対応の書類）': 'Name (e.g. To do)', '保存した検索を消す': 'Delete this saved search',
-  '場所・更新日・大きさ・そのほか': 'Location, date, size and more', 'このフォルダの中だけ': 'Only inside this folder',
-  '更新日': 'Modified', '大きさ': 'Size', '例: 1MB': 'e.g. 1MB', '例: 1GB': 'e.g. 1GB',
+  '場所・更新日・サイズなど': 'Location, date, size and more', 'このフォルダの中だけ': 'Only inside this folder',
+  '更新日': 'Modified', '例: 1MB': 'e.g. 1MB', '例: 1GB': 'e.g. 1GB',
   '同じ内容をまとめる': 'Group identical files', '今は無いものも含める': 'Include files that are gone',
   'この条件を外す': 'Remove this condition', '同じ内容があと {n} か所': '{n} more with the same content',
   '{when} に見えなくなりました': 'Gone since {when}',
-  '{when} に見えなくなりました。過去の版は、フォルダを開いて「この時点を見る」から探せます。': 'Gone since {when}. Older versions can be found by opening the folder and choosing a point in time.',
+  '{when} に見えなくなりました。フォルダを開き、「時点」で過去の日時を選ぶと、以前の版を探せます。': 'Gone since {when}. Older versions can be found by opening the folder and choosing a point in time.',
   '{via} の親': 'parent of {via}', '別名: {names}': 'aliases: {names}', '親: {names}': 'parents: {names}', '別名と親…': 'Aliases and parents…',
   'タグの辞書: {tag}': 'Tag dictionary: {tag}', '別名（例: 会社:ATID）': 'Alias (e.g. company:ATID)', '親のタグ（例: 種別:経理）': 'Parent tag (e.g. type:accounting)',
   '別名で付けても探しても、「{tag}」として扱います。既に使われている名前を別名にすると、このタグにまとめます。':
@@ -212,12 +224,12 @@ const I18N_EN = {
   '{size}・{when} に現れた': '{size}, appeared {when}', '移動元の候補': 'Moved from', '最後に見えた': 'Last seen', 'これが移動元': 'Moved from here',
   '新しいファイル（どれでもない）': 'New file (none of these)', '確認待ちのものはありません。': 'Nothing to confirm.',
   '結び付けました: {path}': 'Linked: {path}', '新しいファイルとして扱います: {path}': 'Treated as a new file: {path}', 'ルートの一覧に戻る': 'Back to the roots',
-  '関係': 'Relations', '関係はまだありません。': 'No relations yet.', '関係を足す': 'Add relation', '関係を外す': 'Remove relation',
+  '関係': 'Relations', '関係はまだありません。': 'No relations yet.', '関係を追加': 'Add relation', '関係を外す': 'Remove relation',
   '（このファイルへ）': ' (to this file)', '相手のファイル（名前の一部で候補が出ます）': 'Other file (type part of a name for suggestions)',
   '前の版': 'previous version', '派生元': 'derived from', '添付先': 'attached to', '関連': 'related',
   // --- ディレクトリの型・カード・複製（0.14） ---
   '通常': 'Normal', 'まとまり': 'Bundle', 'アプリ管理': 'App-managed', '日付分割': 'Dated', '番号付き': 'Numbered', '保管': 'Archive', '除外': 'Excluded',
-  '付けた型': 'Set by you', '推定: {why}': 'Guessed: {why}', 'このフォルダの型': 'Folder type', 'このフォルダの型: ': 'Folder type: ',
+  '指定した型': 'Set by you', '推定: {why}': 'Guessed: {why}', 'このフォルダの型': 'Folder type', 'このフォルダの型: ': 'Folder type: ',
   '推定に任せる': 'Let it guess', '（{label}）': '({label})', 'ディレクトリカード: ': 'Directory card: ', '（命名: {naming}）': ' (naming: {naming})',
   '何を置く場所かを書いておくと、整理の提案が移動先を選ぶときに使います。': 'Describe what belongs here; inbox suggestions use it when choosing destinations.',
   '編集…': 'Edit…', '書く…': 'Write…', 'ディレクトリカード: {path}': 'Directory card: {path}', '説明': 'Description', '命名規則': 'Naming',
@@ -257,13 +269,13 @@ const I18N_EN = {
   '{n} 件を承認しました（タグ {tags}・属性 {attrs}）': 'Accepted {n} (tags {tags}, attributes {attrs})', '{n} 件を却下しました': 'Rejected {n}',
   '相手': 'Party', '金額': 'Amount', '期限': 'Due', '必要な対応': 'Action needed', '要約': 'Summary', '画像の種類': 'Image kind',
   '{model} が読み取り（{when}）': 'read by {model} ({when})', '承認（選んだものを付ける）': 'Accept (add what is ticked)', '却下': 'Reject',
-  'モデルが書類・画像から読み取った内容です。付けたいタグと属性を残して承認すると、出所「ai」として付きます。却下したものは、もう出しません。':
+  'モデルが書類・画像から読み取った内容です。付けたいタグと属性だけを残して承認してください（出所は「ai」と記録します）。却下したものは、次から表示しません。':
     'What the model read from documents and images. Accept to add the ticked tags and attributes (source “ai”); rejected items are not shown again.',
   'このルートは内容を外部へ送らない設定なので、手元のモデルで読み取ります。': 'This root does not send content outside, so a local model is used.',
   'まだ読み取っていないものを読み取る（新しい順に 20 件。残り {n} 件）': 'Read unread items (20 newest; {n} left)',
   '選んだものを承認': 'Accept selected', '選んだものを却下': 'Reject selected',
-  '新しい書類・画像は、裏で自動で読み取ります（[ai] auto）。': 'New documents and images are read automatically in the background ([ai] auto).',
-  '自動では読み取りません（設定の [ai] auto = true で、裏で読み取ります）。': 'Nothing is read automatically (set [ai] auto = true to read in the background).',
+  '新しい書類・画像は自動で読み取ります（設定の [ai] auto）。': 'New documents and images are read automatically in the background ([ai] auto).',
+  '自動では読み取りません（設定で [ai] auto = true にすると、自動で読み取ります）。': 'Nothing is read automatically (set [ai] auto = true to read in the background).',
   '読み取りを始めました。結果は「確認」の画面に出ます': 'Reading started. The result appears on the Review page',
   'この書類・画像を読み取る（種類・日付・相手・金額など）': 'Read this document or image (kind, date, party, amount…)',
   // --- 書き起こし（0.17） ---
@@ -274,7 +286,7 @@ const I18N_EN = {
   'スナップショット #{older} → #{newer} のあいだで大きな変化: {alert}': 'Big change between snapshots #{older} and #{newer}: {alert}',
   '同期の事故やランサムウェアのおそれがあります。変化の前のスナップショットを、snapper の自動削除の対象から外して残せます。':
     'This may be a sync accident or ransomware. You can keep the snapshot from before the change out of snapper’s automatic cleanup.',
-  '#{n} を残すようにしました': 'Snapshot #{n} will be kept', '#{n} を残す（自動削除しない）': 'Keep #{n} (no automatic cleanup)', '問題ないので消す': 'It is fine, dismiss',
+  '#{n} を残すようにしました': 'Snapshot #{n} will be kept', '#{n} を残す（自動削除しない）': 'Keep #{n} (no automatic cleanup)', '問題なし（警告を閉じる）': 'It is fine, dismiss',
   'スナップショットにだけ残る大きなファイル: {n} 件・{size}（{when} に調べた）': 'Large files only in snapshots: {n}, {size} (checked {when})',
   'スナップショットにだけ残る大きなファイルを調べる': 'Find large files that only remain in snapshots', '残っている数': 'In snapshots', '最も新しいもの': 'Newest',
   '今のツリーに無い（パスと大きさで比べて）100MB 以上のファイルです。スナップショットの保持期間を見直す材料になります。':
@@ -289,8 +301,8 @@ const I18N_EN = {
     'Search by name, text or kind, or pick tags on the left. Tags on a folder apply to everything inside it.',
   '本文の索引: {n} 件': 'Text index: {n} files', '抽出待ち {n} 件': '{n} waiting to be read', 'OCR: 使える（{lang}）': 'OCR: available ({lang})',
   'OCR: tesseract が無いので使えません': 'OCR: unavailable (tesseract is not installed)', 'OCR: 使わない設定': 'OCR: turned off',
-  'OCR を待っているスキャン {n} 件': '{n} scans waiting for OCR', '裏での抽出は止めてあります（[extract] enabled）': 'Reading text in the background is turned off ([extract] enabled)',
-  '裏での抽出は Web の画面（serve）が動かします': 'The web UI (serve) reads the text in the background',
+  'OCR を待っているスキャン {n} 件': '{n} scans waiting for OCR', '本文の抽出は停止しています（設定の [extract] enabled）': 'Reading text in the background is turned off ([extract] enabled)',
+  '本文の抽出は、Web の画面（serve）が動いている間に進みます': 'The web UI (serve) reads the text in the background',
   'タグを探す': 'Find a tag',
   '左の一覧からタグを選ぶと、そのタグの付いたファイルを探します。フォルダに付いたタグは、中のファイルにも効きます。':
     'Pick tags on the left to find the files that carry them. A tag on a folder applies to everything inside it.',
@@ -306,12 +318,10 @@ const I18N_EN = {
   'プラン {id} の削除をクラウドに反映できていません。': 'The deletions of plan {id} have not reached the cloud.',
   '理由: {reason}': 'Reason: {reason}',
   '失敗しました: {title}: {error}': 'Failed: {title}: {error}', '終わりました: {title}': 'Finished: {title}',
-  '速さ {rate}/秒': 'Speed {rate}/s', '残り {eta}': '{eta} left', '経過 {elapsed}': 'Elapsed {elapsed}',
+  '速度 {rate}/秒': 'Speed {rate}/s', '残り {eta}': '{eta} left', '経過 {elapsed}': 'Elapsed {elapsed}',
   'ログ（{file}）': 'Log ({file})',
   '同期クライアント: {client}（{service}）。子が {n} 件以上のフォルダを消すときは、同期を一時停止して削除を反映してから再開します。':
-    'Sync client: {client} ({service}). When a folder with {n} or more items is removed, the sync is paused, the deletion reflected, and the sync restarted.',
-  '設定ファイル（{path}）に [[roots]] がありません。': 'The config file ({path}) has no [[roots]].',
-  '設定: {config} ／ 隔離先: {quarantine} ／ スナップショット: {snapper} ／ v{version}': 'Config: {config} / Quarantine: {quarantine} / Snapshots: {snapper} / v{version}',
+    'Sync client: {client} ({service}). When a folder with {n} or more items is removed, the sync is paused, the deletion is sent to the cloud, and the sync restarts.',
   '{cat}（{n} 件、{size}）': '{cat} ({n} items, {size})',
   '中身の確認が要る候補（{n} 件）も含める': 'Include candidates that need review ({n})',
   '{n} 件・ファイル {files}・{size}': '{n} items · {files} files · {size}',
@@ -319,12 +329,13 @@ const I18N_EN = {
   'レポート: {root}': 'Report: {root}', '{n} 件・{size}': '{n} items · {size}',
   '選択 {sel} / {all} 件・ファイル {files}・{size}': 'Selected {sel} / {all} · {files} files · {size}',
   '実行すると、{client} の常駐の同期（{service}）を一時停止し、隔離した後に削除をクラウドへ反映してから再開します。{client} の大量削除の安全装置（{n} 件）で同期が止まることはありません。':
-    'Running it pauses the resident {client} sync ({service}), quarantines, reflects the deletions in the cloud and restarts the sync. {client}’s big-delete guard ({n} items) will not stop the sync.',
+    'Running it pauses the background {client} sync ({service}), quarantines the items, sends the deletions to the cloud and restarts the sync. {client}’s big-delete guard ({n} items) will not stop the sync.',
   '保存できませんでした: {error}': 'Could not save: {error}', '飛ばした: {detail}': 'Skipped: {detail}', '戻せなかった: {detail}': 'Not restored: {detail}',
+  '除外の選択を保存できなかったので、実行しませんでした: {error}': 'Nothing was run, because the excluded items could not be saved: {error}',
   '{on} / {all} 件・{size}': '{on} / {all} · {size}',
   '{n} 件（ファイル {files}、{size}）を隔離フォルダへ移します。削除はしません。': 'Moves {n} items ({files} files, {size}) to the quarantine folder. Nothing is deleted.',
   '隔離先: {path}': 'Quarantine: {path}', '実行の前後にスナップショットを撮ります（snapper: {config}）': 'Snapshots are taken before and after (snapper: {config})',
-  '{client} の常駐の同期を一時停止し、削除をクラウドへ反映してから再開します': 'The resident {client} sync is paused, the deletions reflected in the cloud, and the sync restarted',
+  '{client} の常駐の同期を一時停止し、削除をクラウドへ反映してから再開します': 'The background {client} sync is paused, the deletions are sent to the cloud, and the sync restarts',
   '隔離した {n} 件を元の場所へ戻します。元の場所に新しくできたものは上書きしません。戻したものは同期クライアントが再びアップロードします。':
     'Moves {n} quarantined items back. Anything new at the original paths is not overwritten. The sync client uploads what comes back.',
   'プラン {id}': 'Plan {id}', '取り消す（{n} 件）…': 'Undo ({n})…',
@@ -369,8 +380,8 @@ const I18N_EN = {
   '元の場所に別のものがある': 'something else is at the original path', '隔離先に見つからない': 'not found in quarantine', '移動先に見つからない': 'not found at the destination',
   'プランで除外': 'excluded in the plan', '名前の変更': 'rename', 'ファイルブラウザから削除': 'deleted from the file browser',
   '走査': 'Scan', 'ハッシュ計算': 'Hashing', '大量削除の確認': 'Checking for big deletions', '実行前のスナップショット': 'Snapshot before',
-  '実行後のスナップショット': 'Snapshot after', '常駐の同期を一時停止': 'Pausing the resident sync', '実行（隔離・移動）': 'Applying (quarantine / move)',
-  '削除をクラウドに反映': 'Reflecting deletions in the cloud', '隔離を空にする': 'Emptying the quarantine', '常駐の同期を再開': 'Restarting the resident sync', '元に戻す ': 'Undo',
+  '実行後のスナップショット': 'Snapshot after', '常駐の同期を一時停止': 'Pausing the background sync', '実行（隔離・移動）': 'Applying (quarantine / move)',
+  '削除をクラウドに反映': 'Sending deletions to the cloud', '隔離を空にする': 'Emptying the quarantine', '常駐の同期を再開': 'Restarting the background sync', '元に戻す ': 'Undo',
   'レポートの作成': 'Building the report', '対象の状態の記録': 'Recording the current state', '変わっていないかの確認': 'Checking for changes',
   '対象の確認': 'Finding the files', '内容の読み取りと提案': 'Reading and suggesting', '書類・画像の読み取り': 'Reading documents and images',
 };
@@ -381,8 +392,8 @@ const I18N_PATTERNS = [
     '走査': 'Scan', 'ハッシュ計算': 'Hash', '最新にする（走査とハッシュ計算）': 'Refresh (scan and hash)', '自動で最新にする': 'Auto refresh',
     'プランの作成': 'Create plan', '隔離を空にする': 'Empty quarantine', '書類の読み取り': 'Read documents', '書き起こし': 'Transcribe',
     'スナップショットにだけ残るファイル': 'Files only in snapshots',
-    '整理の提案': 'Inbox suggestions', '実行': 'Apply', '取り消し': 'Undo', '確認': 'Check', '削除の反映の再試行': 'Retry reflecting deletions',
-    '常駐の同期の再開': 'Restart resident sync',
+    '整理の提案': 'Inbox suggestions', '実行': 'Apply', '取り消し': 'Undo', '確認': 'Check', '削除の反映の再試行': 'Retry sending deletions',
+    '常駐の同期の再開': 'Restart background sync',
   }[m[1]]}: ${m[2]}`],
   [/^(.+) はビルドや実行で作り直せる$/, (m) => `${m[1]} can be rebuilt`],
   [/^(\S+) の複製$/, (m) => `replica of ${m[1]}`],
@@ -423,7 +434,11 @@ const i18n = {
 
 /** 文を訳して、{name} に値を入れる（日本語ならそのまま入れる）。 */
 function t(text, params = {}) {
-  const src = i18n.lang === 'ja' ? text : (I18N_EN[text] ?? text);
+  let src = i18n.lang === 'ja' ? text : (I18N_EN[text] ?? text);
+  // 英語では、数が 1 のときに単数形にする（「1 items」にしない）
+  if (i18n.lang !== 'ja') {
+    src = src.replace(/\{(\w+)\} ((?:quarantined )?(?:item|file|group|day|error|scan))s\b/g, (all, k, noun) => (String(params[k]) === '1' ? `{${k}} ${noun}` : all));
+  }
   return src.replace(/\{(\w+)\}/g, (all, k) => (k in params ? String(params[k]) : all));
 }
 
