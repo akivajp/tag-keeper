@@ -66,7 +66,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import socket
 import threading
 import unicodedata
@@ -76,7 +75,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from tag_keeper.catalog import utcnow
+from tag_keeper.catalog import append_jsonl, utcnow
 
 log = logging.getLogger(__name__)
 
@@ -136,13 +135,17 @@ def _under(path: str, base: str) -> bool:
     return base == "" or path == base or path.startswith(base + "/")
 
 
+# 入れ替えの移動をログに書くときに、一時的に使うパスの頭（実在のパスと重ならないもの）
+MOVING_PREFIX = ".tag-keeper-moving-"
+
+
 def order_moves(moves: list[tuple[str, str]]) -> list[tuple[str, str]]:
     """同時に起きた移動を、1件ずつ順に当てはめても同時に当てはめたのと同じ結果になる順に並べる。
 
     - 配下の移動を先に: 「a → b」と「a/x.pdf → b/y.pdf」を同時に見つけたとき、a を先に動かすと
       a/x.pdf のタグが実在しない b/x.pdf へ行ってしまう
     - 入れ替えでは、移動元を先に空ける: 「a → b」と「c → a」では、c を先に動かすと c のタグが a と混ざって b へ行く
-    - 循環（a → b と b → a）だけは順番では解けないので、深い順に並べて警告する（1回の走査でまず起きない）
+    - 循環（a → b と b → a の入れ替え）は順番だけでは解けないので、1つを仮のパスへ退避してから戻す
     """
     items = list(dict.fromkeys(moves))
     n = len(items)
@@ -174,9 +177,12 @@ def order_moves(moves: list[tuple[str, str]]) -> list[tuple[str, str]]:
                 ready.append(j)
         ready.sort(key=lambda m: (-items[m][0].count("/"), m))
     if len(out) < n:
+        # いちばん深い移動元（その配下に、ほかの移動元が無いもの）を仮のパスへ退避し、残りを並べてから戻す
         rest = sorted((k for k in range(n) if k not in out), key=lambda k: (-items[k][0].count("/"), k))
-        log.warning("移動が循環しているため、タグの追従が正しくない可能性があります: %s", [items[k] for k in rest])
-        out.extend(rest)
+        src, dst = items[rest[0]]
+        temp = f"{MOVING_PREFIX}{len(rest)}"
+        others = order_moves([items[k] for k in rest[1:]])
+        return [items[k] for k in out] + [(src, temp), *others, (temp, dst)]
     return [items[k] for k in out]
 
 
@@ -321,7 +327,8 @@ class TagStore:
                 return
             events: list[dict[str, Any]] = []
             for f in self._files():
-                with f.open(encoding="utf-8") as fh:
+                # 文字の途中で切れた行があっても、ほかの行は読めるようにする
+                with f.open(encoding="utf-8", errors="replace") as fh:
                     for n, line in enumerate(fh, 1):
                         if not line.strip():
                             continue
@@ -511,12 +518,7 @@ class TagStore:
             return
         with self.lock:
             self.reload_if_changed()
-            self.tags_dir.mkdir(parents=True, exist_ok=True)
-            with self.log_path.open("a", encoding="utf-8") as f:
-                for ev in events:
-                    f.write(json.dumps(ev, ensure_ascii=False) + "\n")
-                f.flush()
-                os.fsync(f.fileno())
+            append_jsonl(self.log_path, events)
             for ev in events:
                 self._apply(ev)
             files = self._files()

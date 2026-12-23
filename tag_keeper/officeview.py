@@ -208,10 +208,16 @@ def _cell_text(c: ET.Element, shared: list[str], dates: set[int]) -> str:
     return text
 
 
+def _si_text(si: ET.Element) -> str:
+    """共有文字列1件の文字（文字の書式ごとに分かれたものはつなぐ）。ふりがな（rPh）は除く。"""
+    ns = f"{{{NS['s']}}}"
+    return "".join(t.text or "" for part in si if part.tag != f"{ns}rPh" for t in part.iter(f"{ns}t"))
+
+
 def _xlsx(z: zipfile.ZipFile) -> dict[str, Any]:
     ns = f"{{{NS['s']}}}"
     # 共有文字列も、全体を木にせずに順に読む
-    shared = ["".join(t.text or "" for t in si.iter(f"{ns}t")) for si in _stream(z, "xl/sharedStrings.xml", f"{ns}si")]
+    shared = [_si_text(si) for si in _stream(z, "xl/sharedStrings.xml", f"{ns}si")]
     dates = _date_styles(z)
     wb = _xml(z, "xl/workbook.xml")
     rels = _rels(z, "xl/workbook.xml")

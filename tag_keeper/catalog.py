@@ -9,10 +9,14 @@
 
 from __future__ import annotations
 
+import json
 import logging
+import os
 import sqlite3
+from collections.abc import Iterable
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 log = logging.getLogger(__name__)
 
@@ -292,6 +296,23 @@ def record_move(
         " VALUES (?, ?, ?, ?, ?, ?, ?)",
         (root_id, entry_id, old_relpath, new_relpath, int(is_dir), moved_at or utcnow(), source),
     )
+
+
+def append_jsonl(path: Path, records: Iterable[dict[str, Any]]) -> None:
+    """追記専用のログ（JSONL）に書き足し、すぐにディスクへ書き出す。
+
+    電源断や容量不足で最後の行が途中で切れていたら、改行を足してから書く
+    （そのまま続けると2行がつながり、新しい記録まで読めなくなる）。
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("ab+") as f:
+        if f.seek(0, os.SEEK_END) > 0:
+            f.seek(-1, os.SEEK_END)
+            if f.read(1) != b"\n":
+                f.write(b"\n")
+        f.write("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in records).encode("utf-8"))
+        f.flush()
+        os.fsync(f.fileno())
 
 
 def last_scan(conn: sqlite3.Connection, root_id: int) -> sqlite3.Row | None:

@@ -127,6 +127,7 @@ def build_report(
     *,
     top_fanout: int = 15,
     kept: Iterable[str] = (),
+    unscanned: Iterable[str] = (),
     old_versions: dict[str, str] | None = None,
     now_ns: int | None = None,
 ) -> Report:
@@ -139,6 +140,7 @@ def build_report(
         hygiene: 検出ルールの設定（報告しないパス・端末名など）。
         top_fanout: 直下のファイル数が多いフォルダを何件まで載せるか。
         kept: 利用者が「残す」と判断したパス（配下ごと報告しない。F-OR-2）。
+        unscanned: 走査していないフォルダ（除外の型・入れ子のルート・複製）。これを含むフォルダは、丸ごとの候補にしない。
         old_versions: 「前の版」の関係で後継版があるとされた旧版（旧版 → 後継版）。
         now_ns: 今の時刻（ナノ秒。「長く触れていない」の判定に使う。テスト用）。
     """
@@ -173,6 +175,11 @@ def build_report(
         for r in rows:
             if is_kept(r["relpath"]) or _matches_any(r["relpath"], allow):
                 protected.update(a for a in ancestors(r["relpath"]) if a)
+
+    # 走査していないものを中に含むフォルダも同じ（中に何があるかを見ていないので、フォルダごと動かしてはいけない）
+    hidden = {a for p in unscanned for a in ancestors(unicodedata.normalize("NFC", p)) if a}
+    if hidden:
+        protected.update(d for d in dirs if unicodedata.normalize("NFC", d) in hidden)
 
     report = Report(
         root=root_name,
@@ -318,7 +325,8 @@ def build_report(
         nfc_live = {unicodedata.normalize("NFC", p): p for p in live}
         for old, newer in sorted((old_versions or {}).items()):
             o, n = nfc_live.get(old), nfc_live.get(newer)
-            if o is None or n is None or not open_for(o) or o in protected:
+            # 後継版が旧版のフォルダの中にあるなら、旧版を動かすと後継版ごと動いてしまう
+            if o is None or n is None or not open_for(o) or o in protected or n.startswith(o + "/"):
                 continue
             row = live[o]
             files_n = desc_files[o] if row["is_dir"] else 1
@@ -403,9 +411,13 @@ def user_report(conn: sqlite3.Connection, root_id: int, root_name: str, config: 
         config: tag-keeper 全体の設定（Config）。
         store: タグのログ（TagStore）。
     """
+    from tag_keeper.dirtypes import scan_exclusions
+
+    rc = config.find_root(root_name)
+    unscanned = list(scan_exclusions(config, rc, store.dir_types_of(root_name))) if rc is not None else []
     return build_report(
         conn, root_id, root_name, config.hygiene, top_fanout=top_fanout,
-        kept=store.kept_of(root_name), old_versions=store.old_versions(root_name),
+        kept=store.kept_of(root_name), old_versions=store.old_versions(root_name), unscanned=unscanned,
     )
 
 

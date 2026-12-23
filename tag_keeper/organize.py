@@ -129,7 +129,7 @@ def find_inbox(
     inbox = sorted(
         d
         for d in dirs
-        if (is_inbox_name(d.rsplit("/", 1)[-1], patterns) or d in extra) and not _hidden_or_vcs(d) and not _under_any(d, excluded)
+        if (is_inbox_name(d.rsplit("/", 1)[-1], patterns) or unicodedata.normalize("NFC", d) in extra) and not _hidden_or_vcs(d) and not _under_any(d, excluded)
     )
     # 受け皿の中の受け皿（99_Inbox/未整理のドキュメント など）は、上のものに含める
     top = [d for d in inbox if not any(d.startswith(o + "/") for o in inbox if o != d)]
@@ -214,15 +214,16 @@ def build_folder_index(
     cards = cards or {}
 
     def card_text(d: str) -> str:
-        c = cards.get(d)
+        c = cards.get(unicodedata.normalize("NFC", d))
         if not c:
             return ""
         return "／".join(x for x in (c.get("description", ""), f"命名: {c['naming']}" if c.get("naming") else "") if x)
 
     # カードを書いたフォルダは、中にまだファイルが無くても候補にする（これから使い始める置き場所）
-    known = set(all_dirs)
-    for d in cards:
-        if d in known and d not in names and not _under_any(d, skip) and not _hidden_or_vcs(d):
+    # （カードのパスは NFC で記録しているので、カタログのパスもそろえて引く）
+    known = {unicodedata.normalize("NFC", d): d for d in all_dirs}
+    for d in (known[c] for c in cards if c in known):
+        if d not in names and not _under_any(d, skip) and not _hidden_or_vcs(d):
             names[d] = []
     return FolderIndex([Folder(d, sorted(ns), card_text(d)) for d, ns in sorted(names.items())], all_dirs)
 

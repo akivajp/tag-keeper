@@ -490,3 +490,82 @@ def test_duplicates_that_come_back_to_the_same_paths_are_linked(
     assert relink_candidates(conn, root_id) == []
     after = {r["relpath"]: r["id"] for r in conn.execute("SELECT id, relpath FROM entries WHERE is_dir = 0 AND gone_at IS NULL")}
     assert after == before  # 行（初めて見た日時など）を引き継ぐ
+
+
+def _ids(conn: sqlite3.Connection, root_id: int) -> dict[str, int]:
+    """存在中のパス → 行 ID。"""
+    return {r["relpath"]: r["id"] for r in conn.execute("SELECT id, relpath FROM entries WHERE root_id = ? AND gone_at IS NULL", (root_id,))}
+
+
+def test_chained_renames_follow_each_item(conn: sqlite3.Connection, root_id: int, root: Path) -> None:
+    """A → A_old、B → A のように、改名の行き先が既知のパスでも、それぞれの行（とタグ）が付いていく。"""
+    write(root / "A" / "same.txt", "in a")
+    write(root / "B" / "same.txt", "in b!")
+    write(root / "draft.txt", "old")
+    write(root / "new.txt", "newer")
+    scan_root(conn, root_id, root, SAFETY)
+    before = _ids(conn, root_id)
+    (root / "A").rename(root / "A_old")
+    (root / "B").rename(root / "A")
+    (root / "draft.txt").rename(root / "draft_old.txt")
+    (root / "new.txt").rename(root / "draft.txt")
+
+    res = scan_root(conn, root_id, root, SAFETY)
+
+    after = _ids(conn, root_id)
+    assert after["A_old"] == before["A"] and after["A"] == before["B"]
+    assert after["A_old/same.txt"] == before["A/same.txt"] and after["A/same.txt"] == before["B/same.txt"]
+    assert after["draft_old.txt"] == before["draft.txt"] and after["draft.txt"] == before["new.txt"]
+    # フォルダの中のものは、フォルダの移動に含めて報告する
+    assert set(res.moves) == {("A", "A_old"), ("B", "A"), ("draft.txt", "draft_old.txt"), ("new.txt", "draft.txt")}
+    assert (res.added, res.gone) == (0, 0)
+
+
+def test_swapped_files_and_overwriting_move(conn: sqlite3.Connection, root_id: int, root: Path) -> None:
+    """入れ替え（循環）と、上書きの移動（mv b a）。"""
+    for name in ("x", "y", "a", "b"):
+        write(root / name, name * (ord(name) % 7 + 1))
+    scan_root(conn, root_id, root, SAFETY)
+    before = _ids(conn, root_id)
+    (root / "x").rename(root / "tmp")
+    (root / "y").rename(root / "x")
+    (root / "tmp").rename(root / "y")
+    os.replace(root / "b", root / "a")
+
+    res = scan_root(conn, root_id, root, SAFETY)
+
+    after = _ids(conn, root_id)
+    assert (after["x"], after["y"], after["a"]) == (before["y"], before["x"], before["b"])
+    assert "b" not in after and res.gone == 1  # 上書きされた元の a は消えた
+
+
+def test_backups_and_log_rotation_are_not_moves(conn: sqlite3.Connection, root_id: int, root: Path) -> None:
+    """元のパスに新しいファイルができるもの（別名保存・ログの世代交代）は、パスに行（とタグ）を残す。"""
+    write(root / "log", "today")
+    write(root / "log.1", "yesterday")
+    write(root / "doc.txt", "v1")
+    scan_root(conn, root_id, root, SAFETY)
+    before = _ids(conn, root_id)
+    os.replace(root / "log", root / "log.1")
+    write(root / "log", "new day")
+    (root / "doc.txt").rename(root / "doc.txt~")
+    write(root / "doc.txt", "v2 edited")
+
+    res = scan_root(conn, root_id, root, SAFETY)
+
+    after = _ids(conn, root_id)
+    assert (after["log"], after["log.1"], after["doc.txt"]) == (before["log"], before["log.1"], before["doc.txt"])
+    assert res.moves == []
+
+
+def test_reused_inode_is_not_a_move(conn: sqlite3.Connection, root_id: int, root: Path) -> None:
+    """消えたファイルの inode が使い回されても、種類も大きさも日時も違う新しいファイルへは結び付けない。"""
+    write(root / "gone.txt", "short")
+    write(root / "keep.txt")
+    scan_root(conn, root_id, root, SAFETY)
+    (root / "gone.txt").unlink()
+    new = write(root / "photo.jpg", "completely different content")
+    conn.execute("UPDATE entries SET inode = ? WHERE relpath = 'gone.txt'", (new.stat().st_ino,))
+    conn.commit()
+    res = scan_root(conn, root_id, root, SAFETY)
+    assert (res.moved, res.added, res.gone) == (0, 1, 1)

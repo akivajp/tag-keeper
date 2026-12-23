@@ -28,7 +28,7 @@ from typing import Any, Protocol
 import tomllib
 
 from tag_keeper import rules
-from tag_keeper.catalog import record_move, utcnow
+from tag_keeper.catalog import append_jsonl, record_move, utcnow
 from tag_keeper.report import Report
 from tag_keeper.scan import check_root_available, walk_tree
 from tag_keeper.syncguard import SyncError, SyncGuard, count_children
@@ -450,11 +450,7 @@ def journal_path(journal_dir: Path, plan_id: str) -> Path:
 
 def _append(journal: Path, record: dict[str, Any]) -> None:
     """実行記録に1件追記し、すぐにディスクへ書き出す。"""
-    journal.parent.mkdir(parents=True, exist_ok=True)
-    with journal.open("a", encoding="utf-8") as f:
-        f.write(json.dumps({"at": utcnow(), **record}, ensure_ascii=False) + "\n")
-        f.flush()
-        os.fsync(f.fileno())
+    append_jsonl(journal, [{"at": utcnow(), **record}])
 
 
 def read_journal(journal: Path) -> Iterator[dict[str, Any]]:
@@ -798,6 +794,7 @@ def _move_one(
             "size": op.size,
             "src": str(src),
             "dst": str(dst),
+            "inode": op.inode,
         },
     )
     _relocate_in_catalog(conn, root_id, op.path, op.dest, op.is_dir, "plan")
@@ -915,6 +912,7 @@ class Restorable:
     quarantine: Path  # このプランの隔離先（<quarantine_dir>/<プラン ID>）
     kind: str = ACTION_QUARANTINE  # quarantine（隔離から戻す） / move（移動・改名を戻す）
     dest: str = ""  # 移動・改名の移動先（ルートからの相対パス）
+    inode: int = 0  # 動かしたものの inode（古い記録には無い）
     # 隔離のときに外したタグ（相対パス → [タグ, 出所] の一覧）と属性（相対パス → [名前, 値, 出所] の一覧）。戻したら付け直す
     tags: dict[str, list[list[str]]] = field(default_factory=dict)
     attrs: dict[str, list[list[Any]]] = field(default_factory=dict)
@@ -972,6 +970,7 @@ def pending_restores(journal: Path) -> list[Restorable]:
                 quarantine=quarantine,
                 kind=ACTION_MOVE,
                 dest=rec["dest"],
+                inode=int(rec.get("inode") or 0),
             )
         elif event in ("restore", "purge"):
             # 戻したもの・隔離を空にして消したものは、もう取り消しの対象ではない
@@ -988,6 +987,40 @@ def _remove_empty_parents(start: Path, top: Path) -> None:
         except OSError:
             return  # 空でない（他にも隔離したものがある）か、既に無い
         d = d.parent
+
+
+def _replaced_at_dest(conn: sqlite3.Connection, root_id: int, it: Restorable) -> str | None:
+    """移動・改名の行き先にあるものが、このプランで動かしたものではなくなっていれば、その理由を返す。
+
+    動かした後に、利用者がそれを別の場所へ移したり消したりし、同じ名前の別のものを置いていることがある。
+    inode は別名保存でも変わるので、違うだけでは断らず、動かした実体が別の場所にあると分かるときに断る。
+    """
+    if it.inode and it.dst.lstat().st_ino != it.inode:
+        elsewhere = conn.execute(
+            "SELECT relpath FROM entries WHERE root_id = ? AND inode = ? AND is_dir = ? AND gone_at IS NULL AND relpath <> ?",
+            (root_id, it.inode, int(it.is_dir), it.dest),
+        ).fetchone()
+        if elsewhere is not None:
+            return f"動かしたものは、その後 {elsewhere['relpath']} へ移されている"
+    move = conn.execute(
+        "SELECT entry_id FROM moves WHERE root_id = ? AND old_relpath = ? AND new_relpath = ? AND source = 'plan'"
+        " ORDER BY id DESC LIMIT 1",
+        (root_id, it.path, it.dest),
+    ).fetchone()
+    if move is None:
+        return None
+    row = conn.execute("SELECT relpath, gone_at, sha256 FROM entries WHERE id = ?", (move["entry_id"],)).fetchone()
+    if row is None:
+        return None
+    if row["gone_at"] is None:
+        return None if row["relpath"] == it.dest else f"動かしたものは、その後 {row['relpath']} へ移されている"
+    now_there = conn.execute(
+        "SELECT sha256 FROM entries WHERE root_id = ? AND relpath = ? AND gone_at IS NULL", (root_id, it.dest)
+    ).fetchone()
+    # いったん見えなくなって戻ってきたもの（同じ内容）は、同じものとして戻す
+    if now_there is None or (now_there["sha256"] and now_there["sha256"] == row["sha256"]):
+        return None
+    return "移動先にあるのは、後から置かれた別のもの"
 
 
 def undo_plan(
@@ -1026,6 +1059,8 @@ def undo_plan(
             outcome.done, outcome.detail = False, "移動先に見つからない" if it.kind == ACTION_MOVE else "隔離先に見つからない"
         elif os.path.lexists(it.src):
             outcome.done, outcome.detail = False, "元の場所に別のものがある"
+        elif it.kind == ACTION_MOVE and (replaced := _replaced_at_dest(conn, root_id, it)) is not None:
+            outcome.done, outcome.detail = False, replaced
         else:
             try:
                 it.src.parent.mkdir(parents=True, exist_ok=True)

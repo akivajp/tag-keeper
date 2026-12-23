@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import socket
 import sqlite3
 import threading
@@ -27,7 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from tag_keeper.catalog import utcnow
+from tag_keeper.catalog import append_jsonl, utcnow
 from tag_keeper.textindex import TfIdf, bigrams
 
 log = logging.getLogger(__name__)
@@ -54,12 +53,7 @@ class DecisionLog:
             return
         now = utcnow()
         with self.lock:
-            self.log_dir.mkdir(parents=True, exist_ok=True)
-            with self.log_path.open("a", encoding="utf-8") as f:
-                for ev in events:
-                    f.write(json.dumps({"at": now, "host": self.host, **ev}, ensure_ascii=False) + "\n")
-                f.flush()
-                os.fsync(f.fileno())
+            append_jsonl(self.log_path, ({"at": now, "host": self.host, **ev} for ev in events))
 
     def read(self) -> list[dict[str, Any]]:
         """全端末のログを日時順に読む（読めない行は飛ばす）。"""
@@ -67,7 +61,7 @@ class DecisionLog:
         if not self.log_dir.exists():
             return events
         for f in sorted(self.log_dir.glob("*.jsonl")):
-            with f.open(encoding="utf-8") as fh:
+            with f.open(encoding="utf-8", errors="replace") as fh:
                 for line in fh:
                     try:
                         events.append(json.loads(line))

@@ -44,6 +44,7 @@ class Request:
     prefetch: bool = False
     state: str = "queued"  # queued / running / done / error
     error: str = ""
+    sha256: str = ""  # 提案を作ったときの、ファイルの内容ハッシュ
     updated: float = field(default_factory=time.time)
 
     def to_dict(self, position: int | None = None) -> dict[str, Any]:
@@ -83,11 +84,16 @@ class SuggestQueue:
     # --- 要求 ---
 
     def enqueue(self, root: str, path: str, model: str, *, force: bool = False, prefetch: bool = False) -> Request:
-        """提案を要求する。既に待っている・終わっているものは、そのまま状態を返す。"""
+        """提案を要求する。既に待っている・処理中のものは、そのまま状態を返す。
+
+        終わったものも、そのパスのファイルの中身が変わっていれば作り直す（受け皿には、同じ名前の別のファイルがよく来る）。
+        """
         key = (root, path, model)
         with self.cond:
             self._forget_old()
             req = self.requests.get(key)
+            if req is not None and req.state == "done" and self._content_changed(req):
+                req = None
             if req is not None and not force and req.state in ("queued", "running", "done"):
                 # 画面で選ばれた（先読みでない）なら、先頭へ繰り上げる
                 if req.state == "queued" and not prefetch and key in self.order:
@@ -106,6 +112,17 @@ class SuggestQueue:
             self._ensure_thread()
             self.cond.notify()
             return req
+
+    def _content_changed(self, req: Request) -> bool:
+        """提案を作ったときと、今そのパスにあるファイルの中身が違うか（カタログのハッシュで見る）。"""
+        conn = connect(self.db_path)
+        try:
+            row = conn.execute("SELECT id FROM roots WHERE name = ?", (req.root,)).fetchone()
+            item = organize.catalog_item(conn, int(row["id"]), req.path) if row is not None else None
+        finally:
+            conn.close()
+        # ハッシュが未計算（None）なら変わったものとみなす（処理の中でハッシュを計算し、保存済みがあればそれを使う）
+        return item is not None and item.sha256 != req.sha256
 
     def status(self, root: str | None = None) -> list[dict[str, Any]]:
         """要求の状態の一覧（待っているものは順番つき）。"""
@@ -144,6 +161,7 @@ class SuggestQueue:
                 with self.cond:
                     req.state = "error" if sug.error else "done"
                     req.error = sug.error
+                    req.sha256 = sug.sha256
                     req.updated = time.time()
             except Exception as e:  # noqa: BLE001 - 裏のスレッドを止めないため、すべて受け止めて画面に見せる
                 log.exception("提案を作れませんでした: %s", req.path)

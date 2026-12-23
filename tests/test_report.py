@@ -169,3 +169,26 @@ def test_keeping_a_candidate_does_not_promote_its_parent(conn, root_id, root) ->
     regen = [f.relpath for f in build_report(conn, root_id, "test", HYGIENE, kept=["proj/node_modules/mine/patch.txt"]).findings
              if f.category == rules.CAT_REGENERABLE]
     assert regen == []
+
+
+def test_folders_holding_unscanned_or_newer_items_are_not_candidates(conn, root_id: int, root, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    """走査から外したものや後継版を中に含むフォルダは、丸ごとの隔離の候補にしない。"""
+    from tag_keeper.config import Config, RootConfig, SafetyConfig
+    from tag_keeper.dirtypes import scan_exclusions
+    from tag_keeper.report import user_report
+    from tag_keeper.scan import scan_root
+    from tag_keeper.tags import TagStore
+
+    write(root / "Steam" / "x.dat")
+    write(root / "Steam" / "mine" / "important.txt")
+    write(root / "proj" / "v1.txt")
+    write(root / "proj" / "v2" / "f.txt")
+    rc = RootConfig("test", root)
+    # 入れ子の別ルートと、旧版（proj）の中にある後継版（proj/v2）
+    config = Config(roots=[rc, RootConfig("inner", root / "Steam" / "mine")])
+    store = TagStore(tmp_path / "tags")
+    store.relate("test", "proj/v2", "proj", "前の版")
+    scan_root(conn, root_id, root, SafetyConfig(), exclude_paths=scan_exclusions(config, rc, {}))
+    assert [f.relpath for f in user_report(conn, root_id, "test", config, store).findings] == []
+    # 入れ子のルートが無ければ、候補になる
+    assert "Steam" in [f.relpath for f in user_report(conn, root_id, "test", Config(roots=[rc]), store).findings]

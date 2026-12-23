@@ -188,6 +188,73 @@ def _under_any(relpath: str, dirs: Iterable[str]) -> bool:
     return False
 
 
+def _find_displacements(
+    live: dict[str, sqlite3.Row], observed: dict[str, Observation], unreadable: list[str]
+) -> dict[str, str]:
+    """既知のパスに、カタログの別の行のものが移ってきたもの（新パス → 旧パス）を見つける。
+
+    「A → A_old、B → A」のような玉突きの改名や、「mv b a」の上書きでは、行き先の A が既知のパスなので、
+    新しいパスだけを見ていると移動に気づけない（A に付けたタグが、中身が B のものに付いたままになる）。
+
+    移動とみなすのは、旧パスが空いたか、旧パスにもまた別の既知のものが移ってきたときだけ。旧パスに未知のものがあるのは
+    別名保存やログの世代交代（log → log.1 と、新しい log）で、パスに付いたタグはそのまま残すのが正しい。
+    """
+    by_inode: dict[tuple[int, bool], list[str]] = {}
+    changed: list[str] = []
+    for rel, row in live.items():
+        by_inode.setdefault((row["inode"], bool(row["is_dir"])), []).append(rel)
+        ob = observed.get(rel)
+        if ob is not None and (ob.inode, ob.is_dir) != (row["inode"], bool(row["is_dir"])):
+            changed.append(rel)
+    if not changed:
+        return {}
+    children: dict[str, list[str]] | None = None
+    out: dict[str, str] = {}
+    used: set[str] = set()
+    for rel in changed:
+        ob = observed[rel]
+        cands = by_inode.get((ob.inode, ob.is_dir), [])
+        if len(cands) != 1 or cands[0] in used or _under_any(cands[0], unreadable):
+            continue
+        old = cands[0]
+        row = live[old]
+        # inode は使い回されることがあるので、同じものだという裏付けも求める
+        if ob.is_dir:
+            if ob.mtime_ns != row["mtime_ns"]:
+                if children is None:
+                    children = defaultdict(list)
+                    for r in live:
+                        children[r.rpartition("/")[0]].append(r)
+                # 直下のものが1つでも同じ inode で移ってきているか
+                if not any(
+                    (o := observed.get(rel + c[len(old):])) is not None and o.inode == live[c]["inode"]
+                    for c in children.get(old, ())
+                ):
+                    continue
+        elif (ob.size, ob.mtime_ns) != (row["size"], row["mtime_ns"]):
+            continue
+        out[rel] = old
+        used.add(old)
+    # 旧パスに未知のものがあるなら移動ではない（1つ外すと、それを当てにした組も成り立たなくなる）
+    while True:
+        bad = [rel for rel, old in out.items() if old in observed and old not in out]
+        if not bad:
+            return out
+        for rel in bad:
+            del out[rel]
+
+
+def _same_file_likely(row: sqlite3.Row, old_rel: str, new_rel: str, ob: Observation) -> bool:
+    """inode が同じ2つのファイルが、同じものと考えられるか。
+
+    ext4 などは消したファイルの inode を使い回す。拡張子・大きさ・更新日時のどれも違えば、無関係な新しいファイルとみなす。
+    """
+    if ob.is_dir or (row["size"], row["mtime_ns"]) == (ob.size, ob.mtime_ns):
+        return True
+    ext_old, ext_new = (os.path.splitext(p)[1].lower() for p in (old_rel, new_rel))
+    return ext_old == ext_new or row["size"] == ob.size or row["mtime_ns"] == ob.mtime_ns
+
+
 def scan_root(
     conn: sqlite3.Connection,
     root_id: int,
@@ -229,7 +296,16 @@ def scan_root(
         )
     }
 
+    # 既知のパスに移ってきたもの（新パス → 旧パス）
+    displaced = _find_displacements(live, observed, walk.unreadable)
+    moved_away = set(displaced.values())
+
     with conn:  # 1回の走査を1つのトランザクションで反映する
+        # 存在中のパスは重複できない（一意の索引）ので、玉突きに関わる行は、いったん実在しえないパスへ退避する
+        conn.executemany(
+            "UPDATE entries SET relpath = ? WHERE id = ?",
+            [(f"//moving/{live[rel]['id']}", live[rel]["id"]) for rel in {*displaced, *moved_away}],
+        )
         # 1. 既知のパス: 属性が変わっていれば更新し、見えたことを記録する
         new_paths: list[str] = []
         touched: list[tuple[str, int]] = []
@@ -238,6 +314,8 @@ def scan_root(
             if row is None:
                 new_paths.append(rel)
                 continue
+            if rel in displaced:
+                continue  # この行のものはもうここに無い（手順3で移動か消失にする）
             if (bool(row["is_dir"]), row["size"], row["mtime_ns"], row["inode"]) != (
                 ob.is_dir,
                 ob.size,
@@ -262,7 +340,8 @@ def scan_root(
         missing = {
             rel: row
             for rel, row in live.items()
-            if rel not in observed and not _under_any(rel, walk.unreadable)
+            if (rel not in observed and rel not in moved_away and not _under_any(rel, walk.unreadable))
+            or (rel in displaced and rel not in moved_away)
         }
 
         # 3. 移動の検出: 消えたパスと同じ inode の新しいパスを結び付ける
@@ -271,10 +350,19 @@ def scan_root(
             by_inode.setdefault((row["inode"], bool(row["is_dir"])), []).append(rel)
         added: list[tuple] = []
         moved: list[tuple[int, str, str, bool]] = []  # (行 ID, 旧パス, 新パス, フォルダか)
+        for rel, old_rel in displaced.items():
+            ob, row = observed[rel], live[old_rel]
+            conn.execute(
+                "UPDATE entries SET relpath = ?, size = ?, mtime_ns = ?, last_seen = ?, missing_count = 0 WHERE id = ?",
+                (rel, ob.size, ob.mtime_ns, now, row["id"]),
+            )
+            moved.append((row["id"], old_rel, rel, ob.is_dir))
+            if not ob.is_dir:
+                res.moved += 1
         for rel in new_paths:
             ob = observed[rel]
             cands = by_inode.get((ob.inode, ob.is_dir))
-            if cands is not None and len(cands) == 1:
+            if cands is not None and len(cands) == 1 and _same_file_likely(missing[cands[0]], cands[0], rel, ob):
                 old_rel = cands.pop()
                 row = missing.pop(old_rel)
                 conn.execute(
@@ -309,7 +397,7 @@ def scan_root(
             res.moves.append((old, new))
 
         # 4. 消えたものの確定（大量消失なら保留）
-        missing_files = sum(1 for row in missing.values() if not row["is_dir"])
+        missing_files = sum(1 for rel, row in missing.items() if not row["is_dir"] and rel not in displaced)
         live_files = sum(1 for row in live.values() if not row["is_dir"])
         threshold = max(safety.mass_missing_min, int(live_files * safety.mass_missing_ratio))
         mass = missing_files > threshold and not accept_missing
@@ -322,7 +410,13 @@ def scan_root(
             )
         gone: list[tuple[str, int]] = []
         held: list[int] = []
-        for row in missing.values():
+        for rel, row in missing.items():
+            if rel in displaced:
+                # 上書きされて無くなったもの。同じパスに別のものが見えているので、大量消失の保留の対象にはしない
+                conn.execute("UPDATE entries SET relpath = ? , gone_at = ?, gone_by = 'scan' WHERE id = ?", (rel, now, row["id"]))
+                if not row["is_dir"]:
+                    res.gone += 1
+                continue
             # 大量消失のときは、前回も見えなかったもの（2回続けて見えないもの）だけを確定する
             if mass and row["missing_count"] < 1:
                 held.append(row["id"])

@@ -414,3 +414,28 @@ def test_old_values_of_a_redefined_attribute_do_not_break_search() -> None:
     # 数の属性として定義し直す前に付けた、数でない値
     assert match_attr(AttrDef("金額", "number"), "未対応", ">=", "100") is False
     assert match_attr(AttrDef("金額", "number"), 250, ">=", "100") is True
+
+
+def test_swapped_items_keep_their_own_tags(tmp_path: Path) -> None:
+    """a と b の入れ替え（循環する移動）でも、タグが混ざらない。"""
+    store = TagStore(tmp_path / "tags", host="a")
+    store.add("r", ["a"], "甲")
+    store.add("r", ["b"], "乙")
+    store.add("r", ["b/x"], "丙")
+    store.follow_moves("r", [("a", "b"), ("b", "a")])
+    for s in (store, TagStore(tmp_path / "tags", host="a")):
+        assert [t["tag"] for t in s.tags_of("r", "a")["direct"]] == ["乙"]
+        assert [t["tag"] for t in s.tags_of("r", "b")["direct"]] == ["甲"]
+        assert [t["tag"] for t in s.tags_of("r", "a/x")["direct"]] == ["丙"]
+
+
+def test_truncated_log_keeps_working(tmp_path: Path) -> None:
+    """ログの最後の行が文字の途中で切れていても読め、次に付けたタグも失われない。"""
+    store = TagStore(tmp_path / "tags", host="a")
+    store.add("r", ["a"], "会社:甲")
+    with store.log_path.open("ab") as f:
+        f.write('{"at":"2026-01-01","tag":"会'.encode()[:-1])
+    TagStore(tmp_path / "tags", host="a").add("r", ["b"], "会社:乙")
+    again = TagStore(tmp_path / "tags", host="a")
+    assert [t["tag"] for t in again.tags_of("r", "a")["direct"]] == ["会社:甲"]
+    assert [t["tag"] for t in again.tags_of("r", "b")["direct"]] == ["会社:乙"]

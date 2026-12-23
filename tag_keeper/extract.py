@@ -44,6 +44,10 @@ MAX_IMAGE_BYTES = 20 * 1024 * 1024
 PDF_PAGES = 3
 
 
+# Excel のセルのふりがな（日本語版の Excel で入力した文字に付く）
+_PHONETIC = re.compile(r"<rPh\b.*?</rPh>", re.DOTALL)
+
+
 @dataclass
 class Extracted:
     """抽出の結果。"""
@@ -65,6 +69,9 @@ def _decode(data: bytes, truncated: bool = False) -> str:
         truncated: ファイルの途中で切ったデータか。切れ目が複数バイトの文字の途中だと、正しい文字コードでも
             復号に失敗して全文が化けるので、末尾を数バイトまで削って試す。
     """
+    # BOM の付いた UTF-16（Excel の「Unicode テキスト」、.rdp・.mq5 など）。末尾が文字の途中で切れていても読む
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return data.decode("utf-16", errors="replace")
     for enc in ("utf-8-sig", "cp932", "euc-jp"):
         for cut in range(4 if truncated else 1):
             try:
@@ -121,6 +128,8 @@ def extract(path: Path, max_chars: int = 4000, use_images: bool = True) -> Extra
                         if info.file_size > MAX_OFFICE_PART:
                             return Extracted("none", note=f"中の XML が大きすぎる: {info.filename}")
                         xml = z.read(info).decode("utf-8", errors="replace")
+                        # Excel のふりがなは本文ではないので除く
+                        xml = _PHONETIC.sub("", xml)
                         # 段落・行の区切りを改行にしてから、タグを除く
                         xml = re.sub(r"</(w:p|a:p|si)>", "\n", xml)
                         parts.append(re.sub(r"<[^>]+>", "", xml))
@@ -286,6 +295,8 @@ def extract_text(
                     if info.file_size > MAX_OFFICE_PART:
                         return Extracted("error", note=f"中の XML が大きすぎる: {info.filename}")
                     xml = z.read(info).decode("utf-8", errors="replace")
+                    # Excel のふりがなは本文ではないので除く
+                    xml = _PHONETIC.sub("", xml)
                     # 段落・行・セルの区切りを改行にしてから、タグを除き、文字参照（&amp; など）を戻す
                     xml = re.sub(r"</(w:p|a:p|si)>", "\n", xml)
                     parts.append(html.unescape(re.sub(r"<[^>]+>", "", xml)))

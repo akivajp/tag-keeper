@@ -647,3 +647,29 @@ def test_subtree_matches_only_the_folder_and_what_is_inside(conn: sqlite3.Connec
         where, args = _subtree_sql(base)
         got = {r["relpath"] for r in conn.execute(f"SELECT relpath FROM entries WHERE root_id = ? AND {where}", (root_id, *args))}
         assert got == expected
+
+
+def test_undo_leaves_a_different_file_at_the_destination(conn: sqlite3.Connection, root_id: int, root: Path, tmp_path: Path) -> None:
+    """動かした後に利用者が別の場所へ移し、同じ名前の別のファイルを置いていたら、取り消しでそれを動かさない。"""
+    write(root / "a.txt", "original")
+    plan = make_move_plan(conn, root_id, root, tmp_path, [("a.txt", "b.txt")])
+    run_apply(conn, plan, tmp_path)
+    (root / "b.txt").rename(root / "c.txt")
+    write(root / "b.txt", "unrelated")
+    scan_root(conn, root_id, root, SAFETY)
+
+    result = undo_plan(conn, plan.id, journal_dir=tmp_path / "journal", snapshot=None)
+
+    assert [o.done for o in result.outcomes] == [False] and "c.txt" in result.outcomes[0].detail
+    assert (root / "b.txt").read_text() == "unrelated" and not (root / "a.txt").exists()
+
+
+def test_undo_still_works_after_the_moved_file_was_edited(conn: sqlite3.Connection, root_id: int, root: Path, tmp_path: Path) -> None:
+    """動かした後に別名保存で書き換えられた（inode が変わった）だけなら、元へ戻せる。"""
+    write(root / "a.txt", "original")
+    plan = make_move_plan(conn, root_id, root, tmp_path, [("a.txt", "b.txt")])
+    run_apply(conn, plan, tmp_path)
+    os.replace(write(root / "b.tmp", "edited"), root / "b.txt")
+    scan_root(conn, root_id, root, SAFETY)
+    result = undo_plan(conn, plan.id, journal_dir=tmp_path / "journal", snapshot=None)
+    assert result.outcomes[0].done and (root / "a.txt").read_text() == "edited"

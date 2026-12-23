@@ -109,5 +109,10 @@ def test_suggest_queue(tmp_path: Path, tree: Path, monkeypatch: pytest.MonkeyPat
     n = len(prompts)
     assert q.enqueue("test", "inbox/downloadfile.pdf", "m1").state == "done" and len(prompts) == n
     conn = connect(db)
+    # 同じパスのファイルの中身が変わっていれば、作り直す
+    done = q.enqueue("test", "inbox/downloadfile.pdf", "m1")
+    assert done is req and not q._content_changed(done)
+    done.sha256 = "0" * 64
+    assert q._content_changed(done)
     item = organize.catalog_item(conn, 1, "inbox/downloadfile.pdf")
     assert organize.load_cached(conn, item.sha256, "m1").new_name == "20250414_Revolut_明細書.pdf"
