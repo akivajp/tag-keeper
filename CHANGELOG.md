@@ -7,6 +7,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.28.0] - 2026-12-23
+
+### Added
+
+- **Search page**: ticked results can be tagged, untagged and moved together, not only deleted,
+  and the preview lets you edit the file's tags.
+- **CLI**: `search` takes the conditions of the Web UI (`--untagged`, `--direct`, `--attr`,
+  `--under`, `--after`, `--before`, `--min-size`, `--max-size`, `--order`) and `--json`, and
+  follows tag aliases and parents. New commands: `plans` lists plans with their IDs and states,
+  `tag-rename` and `tag-delete` maintain tags.
+- **Web UI**: a first-run hint with an example config, page titles, a favicon, a message for
+  unknown addresses, sorting from the keyboard, visible focus, and less motion when the system
+  asks for it.
+
+### Changed
+
+- On a phone the search fields come first and the list of saved searches and tags is folded;
+  pages no longer scroll sideways. The Files page no longer waits for the list of models.
+- Clearer Japanese and English wording throughout the UI. The README starts with installation
+  and a quick start.
+- The config file rejects empty paths and root names, undefined environment variables in
+  paths, and unknown names in `[hygiene] disabled`, which used to be accepted silently.
+- `digest` without `--days` uses `[digest] days`.
+
+### Fixed
+
+- **Excluded items could be quarantined.** When the list of excluded items in a plan was over
+  100 KB, saving it failed and the plan ran anyway, with everything in it. Large lists are
+  accepted now, and a plan does not run if the list cannot be saved.
+- **Tags followed the wrong item** after chained renames between two scans (`A` → `A_old`,
+  `B` → `A`), swaps, and moves that overwrite a file. A deleted file's tags no longer jump to
+  an unrelated new file that reuses its inode, unless the type or size also matches.
+- **Undo moved an unrelated file** when the moved file had been moved on and another file had
+  taken its name; it is skipped and reported now.
+- Folders that contain something the scan skips (an excluded folder, a nested root, a replica)
+  or the newer version of themselves are no longer offered for quarantine as a whole.
+- Deleting a folder together with items inside it left the folder behind.
+- A tag log cut off by a power failure no longer stops all tag features or loses the next
+  entry; the decision log and plan journals are protected the same way.
+- Tags and attributes of files that no longer exist can be removed.
+- UTF-16 text files (Excel's "Unicode text", `.rdp`, `.mq5`) were indexed as garbage; run
+  `tag-keeper extract --retry-errors` to read them again. Names with decomposed Japanese
+  characters (NFD, from a Mac) are found by search and work as typed inbox folders. Excel's
+  phonetic guides no longer mix into the text.
+- Undoing from the CLI or MCP also takes back the accepted suggestion, as the Web UI does. A
+  new file with the name of an earlier one gets its own suggestion.
+- **MCP**: `add_tags` checks every tag name before adding any; `search` accepts an absolute
+  `under` when `root` is given.
+- **CLI**: a configured root given by its path is no longer registered twice; names with `[ ]`
+  show up in tables; `serve` reports a port in use and listens on IPv6 addresses.
+- When LibreOffice cannot convert an Office document (Calc or Impress not installed, for
+  instance), the preview says so and shows the text and tables instead of a raw error.
+- Invalid values and unexpected errors return JSON messages instead of HTML pages.
+
 ## [0.27.0] - 2026-11-24
 
 ### Added
@@ -575,7 +629,8 @@ First release. The web UI and messages are in Japanese.
 - **Decision log.** Accepted suggestions, tag accept and reject, and undone plans are
   appended per machine; the closest past decisions are given to the model as examples.
 
-[Unreleased]: https://github.com/akivajp/tag-keeper/compare/v0.27.0...HEAD
+[Unreleased]: https://github.com/akivajp/tag-keeper/compare/v0.28.0...HEAD
+[0.28.0]: https://github.com/akivajp/tag-keeper/compare/v0.27.0...v0.28.0
 [0.27.0]: https://github.com/akivajp/tag-keeper/compare/v0.26.0...v0.27.0
 [0.26.0]: https://github.com/akivajp/tag-keeper/compare/v0.25.0...v0.26.0
 [0.25.0]: https://github.com/akivajp/tag-keeper/compare/v0.24.1...v0.25.0
