@@ -18,6 +18,11 @@ Tag, search and tidy your existing file trees from the outside — without movin
 
 *Screenshots use made-up demo data (`scripts/make_demo.py`).*
 
+**Contents**: [Why](#why) · [Install](#install) · [Quick start](#quick-start) ·
+[What it does today](#what-it-does-today) · [Web UI](#web-ui) ·
+[From an AI agent (MCP)](#from-an-ai-agent-mcp) · [Configuration](#configuration) ·
+[Roadmap](#roadmap)
+
 ## Why
 
 Most document managers take ownership of your files: they ingest them into their own
@@ -36,6 +41,60 @@ there it helps you keep the tree clean:
   shown first, and only runs once you approve it. Nothing is ever deleted: files go to a
   quarantine folder, and every plan can be undone.
 
+## Install
+
+Requires Python 3.11+ and Linux. The web UI is in Japanese and English (it follows the browser
+and can be switched in the top bar); command-line messages are in Japanese.
+
+```console
+$ pipx install tag-keeper        # or: uv tool install tag-keeper
+$ tag-keeper --help
+```
+
+Optional tools, each used only by the feature that needs it:
+
+| Tool | Used for |
+|---|---|
+| poppler-utils (`pdftotext`, `pdftoppm`) | reading PDFs for full-text search and inbox suggestions |
+| tesseract-ocr (with `jpn` for Japanese) | OCR of scanned PDFs for full-text search |
+| [ollama](https://ollama.com/) | inbox suggestions, reading documents and images (local models) |
+| btrfs and snapper | version history, and snapshots around plans |
+| OneDrive client for Linux | coordinating big deletions with the sync, links to OneDrive on the web |
+| LibreOffice (with Calc and Impress for Excel and PowerPoint) | Office previews as laid out (PDF) |
+| ffmpeg | playing FLV, MKV, AVI and other videos the browser cannot play |
+| faster-whisper (`[transcribe]` / `[transcribe-gpu]`) | transcripts of audio and video |
+| the anthropic SDK (`[claude]`) | the Claude API as the model for suggestions and readings |
+| the MCP SDK (`[mcp]`) | the MCP server for AI agents (`tag-keeper mcp`) |
+
+From source:
+
+```console
+$ git clone https://github.com/akivajp/tag-keeper.git
+$ cd tag-keeper
+$ uv run tag-keeper --help
+$ uv run --extra dev pytest
+```
+
+## Quick start
+
+1. List the folders to manage in `~/.config/tag-keeper/config.toml`:
+
+   ```toml
+   [[roots]]
+   name = "documents"
+   path = "~/Documents"
+   ```
+
+2. Scan them and open the web UI:
+
+   ```console
+   $ tag-keeper scan      # build the catalog (read-only; nothing is written to the folders)
+   $ tag-keeper serve     # open http://127.0.0.1:8090/
+   ```
+
+While the web UI runs, it keeps scanning, hashing and indexing by itself. To use a model for
+suggestions or for reading documents, see `[organize]` under [Configuration](#configuration).
+
 ## What it does today
 
 ```console
@@ -44,6 +103,7 @@ $ tag-keeper hash ~/CloudSync/OneDrive     # SHA-256 of files that changed since
 $ tag-keeper report ~/CloudSync/OneDrive   # what is probably not worth keeping in the cloud
 $ tag-keeper extract                       # read the text of documents into the full-text index
 $ tag-keeper search --text invoice         # search by name, text (--text), kind and tags
+$ tag-keeper search --kind pdf --untagged --order mtime   # PDFs without tags, newest first
 ```
 
 - **scan** records path, size, mtime and inode of every file and folder. Renames and
@@ -92,6 +152,7 @@ $ tag-keeper plan onedrive                  # write the report's candidates to a
 $ $EDITOR ~/.local/share/tag-keeper/plans/<plan-id>.toml   # delete the lines you want to keep
 $ tag-keeper apply <plan file>              # preview only
 $ tag-keeper apply <plan file> --yes        # move them to the quarantine folder
+$ tag-keeper plans                          # list plans with their IDs and states
 $ tag-keeper undo <plan-id> --yes           # put everything back
 $ tag-keeper purge <plan-id> --yes          # or: delete the quarantined items for good
 ```
@@ -108,7 +169,7 @@ $ tag-keeper purge <plan-id> --yes          # or: delete the quarantined items f
   snapshot after it. If the pre snapshot fails, nothing is moved.
 - Every move is appended to a journal (`~/.local/share/tag-keeper/journal/<plan-id>.jsonl`).
   **undo** reads the journal and moves items back; it never overwrites something that has
-  appeared at the original path since.
+  appeared at the original path since, and it skips an item that has been moved on elsewhere.
 - The catalog is updated as items move, so the next scan does not mistake a large
   quarantine for a mass disappearance.
 - Items leave the cloud when the sync client notices they are gone, but they stay on this
@@ -133,13 +194,14 @@ coordinates with the client instead (set `sync_client = "onedrive"` on the root)
    plan — not `--force`, which would also let unrelated accidents through,
 4. start the resident sync again.
 
-Prefer rclone? Set `sync_client = "cloud-sync"` and `sync_service = "cloud-sync-<name>.service"`
-to coordinate with an `rclone bisync` job run by a systemd timer instead: tag-keeper stops the
-timer, waits for a running sync to finish, quarantines, runs one sync with a raised
-`--max-delete` for that run only, and starts the timer again. The Roots page then shows a
-*Sync now* button and every page shows a banner while a sync is running, with its progress read
-from the cloud-sync log (phase, items applied, bytes transferred, speed, time left, the latest
-file and errors).
+Prefer rclone? tag-keeper also works with
+[cloud-sync](https://github.com/akivajp/misc-scripts), a script that runs `rclone bisync`
+from a systemd timer. Set `sync_client = "cloud-sync"` and `sync_service =
+"cloud-sync-<name>.service"`: tag-keeper stops the timer, waits for a running sync to finish,
+quarantines, runs one sync with a raised `--max-delete` for that run only, and starts the
+timer again. The Roots page then shows a *Sync now* button and every page shows a banner
+while a sync is running, with its progress read from the cloud-sync log (phase, items
+applied, bytes transferred, speed, time left, the latest file and errors).
 
 If step 3 fails, the resident sync is left stopped (restarting it would only exit again),
 the failure is journaled, and the web UI and `tag-keeper sync <plan-id> --retry` offer to
@@ -176,7 +238,9 @@ and the theme (system, light or dark).
 
 - **Browse** a root folder by folder, preview PDFs, images, audio, video and text in the
   page, and download anything. Columns sort by clicking the header, and the divider between
-  the list and the preview can be dragged; both are remembered in the browser.
+  the list and the preview can be dragged; both are remembered in the browser. Only types that
+  cannot run scripts open in the page; HTML and SVG are shown as plain text, everything else
+  downloads. Paths never leave the root, symlinks included.
 - **Office documents** preview without extra tools: Excel as tables with sheet tabs, Word
   as headings, paragraphs, tables and images, PowerPoint as slides. With LibreOffice
   installed they can also be shown as laid out, converted to PDF.
@@ -184,9 +248,7 @@ and the theme (system, light or dark).
   are turned into an MP4 for playback with ffmpeg — only the container changes when the
   video is already H.264 — and cached, so seeking works.
 - **Open in the cloud.** For a root synced by the OneDrive client for Linux, files and
-  folders link to OneDrive on the web, and Office documents to Office for the web. Only types that cannot run scripts open in the page; HTML
-  and SVG are shown as plain text, everything else downloads. Paths never leave the root,
-  symlinks included.
+  folders link to OneDrive on the web, and Office documents to Office for the web.
 - **Create folders, move, rename and delete** from the browser. Move ticked items by typing a
   destination or by dragging them onto a folder or the breadcrumbs. Type any name or take the
   suggested one; deleting moves items to the quarantine folder. Both run as one-off plans,
@@ -220,7 +282,8 @@ and the theme (system, light or dark).
   dictionary, saved searches) as JSONL with `tag-keeper export` / `import` (also *Export* at
   `/api/export`). Importing skips what is already there.
 - Tags, aliases, parents, attributes, relations, export and import are scriptable:
-  `tag-keeper tags`, `tag`, `alias`, `parent`, `attr`, `relate`, `export`, `import`.
+  `tag-keeper tags`, `tag`, `tag-rename`, `tag-delete`, `alias`, `parent`, `attr`, `relate`,
+  `export`, `import`.
 - **Keep a folder's text out of the index** (a repository, an app library) from the folder's
   type and card panel; transcripts and model readings follow the same switch, and turning it
   on also removes the text already indexed.
@@ -246,7 +309,8 @@ and the theme (system, light or dark).
 - **Find and manage tags** on the same page: filter the tag list, search with several tags
   (all of them or any of them, minus excluded ones) — tags on a folder count for everything
   inside — and rename a tag everywhere (renaming onto an existing tag merges the two) or
-  delete it. Results show a preview of the picked file.
+  delete it. Results show a preview of the picked file, where its tags can be edited; tick
+  several results to tag, move or delete them together.
 - **Tag aliases and parents.** An alias (`company:ATID` for `company:Atid`) is folded into the
   real name when you tag and when you search; making a name that is already in use an alias
   merges it. A parent (`type:invoice` → `type:accounting`) makes every item with the child
@@ -277,8 +341,8 @@ with source `ai`) or reject, one by one or in bulk. Start reading from the Revie
 from a file's details; with `[ai] auto = true` new items are read in the background.
 
 Set `allow_cloud = false` on a root whose content must not leave the machine (work files):
-cloud models (`…:cloud`) are then replaced by `[organize] local_model` for that root, for
-inbox suggestions, directory-card drafts and reading alike.
+models outside it (ollama's cloud, the Claude API…) are then replaced by `[organize]
+local_model` for that root, for inbox suggestions, directory-card drafts and reading alike.
 
 ### Digest
 
@@ -301,11 +365,11 @@ that look like silence are dropped, because Whisper tends to invent phrases over
 
 ### Inbox suggestions
 
-Folders whose name matches `inbox_patterns` (by default `tmp`, `temp`, `*未整理*`,
-`*inbox*`) are treated as inboxes. The **整理** page lists every file in them flat, without
-the folder hierarchy. Pick a file and a model served by [ollama](https://ollama.com/) reads
-it — text from PDFs and Office files, the image itself for photos and scanned PDFs — and
-suggests, usually within seconds:
+Folders whose name matches `inbox_patterns` (by default `tmp`, `temp`, `*未整理*`, `*inbox*`)
+are treated as inboxes. The **Inbox** page lists every file in them flat, without the folder
+hierarchy. Pick a file and a model (a local [ollama](https://ollama.com/) by default; [the
+Claude API and others](#configuration) work too) reads it — text from PDFs and Office files,
+the image itself for photos and scanned PDFs — and suggests, usually within seconds:
 
 - a name, by default `YYYYMMDD_title`, following past decisions and the date style of the
   destination folder, and keeping a meaningful existing name;
@@ -326,17 +390,18 @@ inbox yourself count too. When suggesting, the closest past decisions are added 
 as examples and their folders join the candidates; tags you keep rejecting are avoided. The
 log pairs each suggestion with your decision, so it can be exported as training data.
 
-**Models.** The default is a local model. Any ollama model can be chosen on the page or in
-the config, including ollama's cloud models (`…:cloud`, `…-cloud`) — then the file's content
-is sent to ollama's cloud; the page marks those models with ☁. Suggestions are stored by
+**Models.** The default is a local ollama model. Ollama's cloud models (`…:cloud`, `…-cloud`),
+the Claude API and OpenAI-compatible servers can be chosen too (see
+[Configuration](#configuration)). With a model outside your machine, the file's content is sent
+to its provider; the page marks those models with ☁. Suggestions are stored by
 content hash and model, so a file is read once per model.
 
 ### From an AI agent (MCP)
 
 `tag-keeper mcp` is an MCP server (over stdio) for AI agents such as Claude Code and Claude
 Desktop. Ask the agent to "find the quotes from last year and tag them with the client" and it
-searches the catalog, reads extracted text, adds tags and attributes, and moves or deletes files (undoably). It needs the optional
-extra `mcp` (`pipx install 'tag-keeper[mcp]'`).
+searches the catalog, reads extracted text, adds tags and attributes, and moves or deletes
+files, which you can undo. It needs the optional extra `mcp` (`pipx install 'tag-keeper[mcp]'`).
 
 In Claude Code the easiest way is the plugin (it runs `tag-keeper[mcp]` with `uvx`, so nothing
 needs to be installed first). Plugins live in `plugins/` and `settings.json`, so profiles that
@@ -379,43 +444,10 @@ $ claude mcp add -s user tag-keeper -- tag-keeper --config ~/my.toml mcp  # with
   the Web UI server.
 - It searches the scanned catalog; scan first (Web UI or `tag-keeper scan`) to find new files.
 
-## Install
-
-Requires Python 3.11+ and Linux. The web UI is in Japanese and English (it follows the browser and can be switched in the top bar); command-line messages are in Japanese.
-
-```console
-$ pipx install tag-keeper        # or: uv tool install tag-keeper
-$ tag-keeper --help
-```
-
-Optional tools, each used only by the feature that needs it:
-
-| Tool | Used for |
-|---|---|
-| poppler-utils (`pdftotext`, `pdftoppm`) | reading PDFs for full-text search and inbox suggestions |
-| tesseract-ocr (with `jpn` for Japanese) | OCR of scanned PDFs for full-text search |
-| [ollama](https://ollama.com/) | inbox suggestions |
-| btrfs and snapper | version history, and snapshots around plans |
-| OneDrive client for Linux | coordinating big deletions with the sync, links to OneDrive on the web |
-| LibreOffice | Office previews as laid out (PDF) |
-| ffmpeg | playing FLV, MKV, AVI and other videos the browser cannot play |
-| faster-whisper (`[transcribe]` / `[transcribe-gpu]`) | transcripts of audio and video |
-| the anthropic SDK (`[claude]`) | the Claude API as the model for suggestions and readings |
-| the MCP SDK (`[mcp]`) | the MCP server for AI agents (`tag-keeper mcp`) |
-
-From source:
-
-```console
-$ git clone https://github.com/akivajp/tag-keeper.git
-$ cd tag-keeper
-$ uv run tag-keeper --help
-$ uv run --extra dev pytest
-```
-
 ## Configuration
 
-Optional. `~/.config/tag-keeper/config.toml`:
-
+The config file is `~/.config/tag-keeper/config.toml`. Only `[[roots]]` is needed; write the
+other settings only to change them (the values below are defaults or examples).
 Unknown sections and keys (typos) and values of the wrong type (`allow_cloud = "false"`) are
 reported as errors instead of being ignored.
 
@@ -529,12 +561,13 @@ appear in the model menu. An endpoint whose address is not local (loopback, LAN 
 counts as sending content outside, like ollama's cloud models. Text-only models read images
 through `vision_model`.
 
-The **Claude API** works too: install the optional extra `claude` (`pipx install 'tag-keeper[claude]'`)
-and write the model as `claude-haiku-5-5@anthropic`. Set the effort in the model name
-(`claude-opus-5-5:low@anthropic`) or with `claude_effort`. The API key comes from the file in
-`anthropic_key_file`, or from `TAG_KEEPER_ANTHROPIC_KEY` / `ANTHROPIC_API_KEY`. Content goes to
-Anthropic, so these models count as sending content outside. Token use is recorded, and
-`tag-keeper usage` shows tokens and estimated cost per model, effort and purpose.
+The **Claude API** works too: install the optional extra `claude` (`pipx install
+'tag-keeper[claude]'`) and write the model as `claude-haiku-5-5@anthropic`. Set the effort in
+the model name (`claude-opus-5-5:low@anthropic`) or with `claude_effort`. The API key comes
+from the file in `anthropic_key_file`, or from `TAG_KEEPER_ANTHROPIC_KEY` /
+`ANTHROPIC_API_KEY`. Content goes to Anthropic, so these models count as sending content
+outside. Token use is recorded, and `tag-keeper usage` shows tokens and estimated cost per
+model, effort and purpose.
 
 When the main model does not answer (ollama's cloud usage limit, a stopped server, a timeout),
 the file is redone with `local_model`, which keeps being used for the next 10 minutes
