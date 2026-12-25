@@ -33,16 +33,18 @@ log = logging.getLogger(__name__)
 # 「モデル名@anthropic」の @ の後ろ
 ENDPOINT = "anthropic"
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
-# 100万トークンあたりの料金（米ドル。入力, 出力）。2026-11 時点の公表値。新しいモデルが出たら足す
+# 100万トークンあたりの料金（米ドル。入力, 出力）。2026-12 時点の公表値。新しいモデルが出たら足す
 # （ここに無いモデルも使えるが、金額は出せない）
 PRICES: dict[str, tuple[float, float]] = {
     "claude-fable-5-2": (8.00, 40.00),
+    "claude-opus-5-6": (4.00, 20.00),
     "claude-opus-5-5": (4.00, 20.00),
+    "claude-sonnet-5-6": (2.00, 10.00),
     "claude-sonnet-5-5": (2.00, 10.00),
     "claude-haiku-5-5": (0.10, 0.50),
 }
 # 応じられない内容と判定されたときに、API の側で別のモデルに回す仕組み（fallbacks）に対応したモデル
-_SERVER_FALLBACK = ("claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5")
+_SERVER_FALLBACK = ("claude-fable-5-2", "claude-opus-5-6", "claude-opus-5-5", "claude-sonnet-5-6", "claude-sonnet-5-5")
 _FALLBACK_BETA = "server-side-fallback-2026-07-01"
 # 答えの形の指示（ollama は API の側で JSON を強制できるが、こちらは指示で守らせる。無いと、まれに文章で答える）
 SYSTEM = "指示された JSON のオブジェクトを1つだけ出力してください。前置き・説明・見出し・コードの囲み（```）は付けません。"

@@ -62,6 +62,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   showing the previous one again.
 - A saved search opens in the root being searched, the one its count is for, instead of always in
   the first root.
+- WebP, GIF and BMP images are sent to OpenAI-compatible servers with their real type instead of
+  as JPEG, which some servers refuse.
+- The `move_items` tool says which key is missing when an agent uses other names than `path` and
+  `dest`.
+- `usage` shows the cost of Claude Opus 5.6 and Sonnet 5.6, and both get the API's server-side
+  fallback when a request is declined by mistake, like the models before them.
 
 ## [0.28.0] - 2026-12-23
 

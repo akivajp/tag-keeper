@@ -152,6 +152,9 @@ def test_move_delete_and_undo(tools: AgentTools, root: Path) -> None:
         tools.move_items("data", [{"path": "photos/a.jpg", "dest": "docs/見積書_2026.txt"}])
     with pytest.raises(PathError):
         tools.move_items("data", [{"path": "photos/a.jpg", "dest": "../a.jpg"}])
+    # キーの名前を間違えたエージェントが、直し方に気づけるようにする
+    with pytest.raises(ValueError, match="path・dest"):
+        tools.move_items("data", [{"src": "photos/a.jpg", "dst": "a.jpg"}])
     # 取り消すと元の場所に戻る
     undone = tools.undo_plan(res["plan_id"])
     assert undone["restored"] == ["docs/memo.txt"] and (root / "docs" / "memo.txt").exists()

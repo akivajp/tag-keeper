@@ -539,6 +539,8 @@ class AgentTools:
         ops: list[PlanOp] = []
         dests: set[str] = set()
         for it in items:
+            if missing := [k for k in ("path", "dest") if not it.get(k)]:
+                raise ValueError(f"items の要素に {'・'.join(missing)} がありません: {it}")
             src = self._relpath(rc, str(it.get("path", "")))
             dest = self._relpath(rc, str(it.get("dest", "")), must_exist=False)
             if "/" in dest:

@@ -379,11 +379,24 @@ def _strip_thinking(text: str) -> str:
     return re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
 
 
+def image_mime(image: bytes) -> str:
+    """画像の種類を、中身の先頭で見分ける（分からなければ image/png）。"""
+    if image[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if image[:4] == b"GIF8":
+        return "image/gif"
+    if image[:4] == b"RIFF" and image[8:12] == b"WEBP":
+        return "image/webp"
+    if image[:2] == b"BM":
+        return "image/bmp"
+    return "image/png"
+
+
 def openai_generate(base_url: str, model: str, config: OrganizeConfig, prompt: str, image: bytes | None = None) -> dict[str, Any]:
     """OpenAI 互換の chat completions の API に問い合わせ、JSON の答えを返す（Strata・Project Maya・llama.cpp など）。"""
     content: Any = prompt
     if image is not None:
-        mime = "image/png" if image[:8] == b"\x89PNG\r\n\x1a\n" else "image/jpeg"
+        mime = image_mime(image)
         content = [
             {"type": "text", "text": prompt},
             {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{base64.b64encode(image).decode('ascii')}"}},
@@ -436,16 +449,8 @@ def purpose(name: str) -> Iterator[None]:
 
 def claude_generate(config: OrganizeConfig, model: str, prompt: str, image: bytes | None = None) -> dict[str, Any]:
     """Claude API（「モデル名@anthropic」）に問い合わせ、JSON の答えを返す。"""
-    # 画像の種類は中身の先頭で見分ける（API は種類の申告が中身と合っていないと断る）
-    head = image[:12] if image is not None else b""
-    if head[:3] == b"\xff\xd8\xff":
-        mime = "image/jpeg"
-    elif head[:4] == b"GIF8":
-        mime = "image/gif"
-    elif head[:4] == b"RIFF" and head[8:12] == b"WEBP":
-        mime = "image/webp"
-    else:
-        mime = "image/png"
+    # API は種類の申告が中身と合っていないと断る
+    mime = image_mime(image) if image is not None else "image/png"
     try:
         text = claude.generate(config, model, prompt, image, mime=mime, purpose=getattr(_purpose, "name", ""))
     except claude.ClaudeError as e:

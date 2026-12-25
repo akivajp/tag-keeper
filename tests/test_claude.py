@@ -82,6 +82,8 @@ def test_generate_sends_effort_and_records_usage(fake: dict[str, Any]) -> None:
     assert (u.model, u.effort, u.purpose, u.input_tokens, u.output_tokens) == ("claude-haiku-5-5", "low", "suggest", 1200, 300)
     assert u.cost == pytest.approx(1200 * 0.10e-6 + 300 * 0.50e-6)
     assert claude.cost_usd("claude-opus-5-5", 1_000_000, 1_000_000) == pytest.approx(24.0)
+    assert claude.cost_usd("claude-opus-5-6", 1_000_000, 1_000_000) == pytest.approx(24.0)
+    assert claude.cost_usd("claude-sonnet-5-6", 1_000_000, 1_000_000) == pytest.approx(12.0)
     assert claude.cost_usd("unknown-model", 1, 1) is None
 
 
@@ -97,6 +99,27 @@ def test_default_effort_and_server_side_fallback(fake: dict[str, Any]) -> None:
     assert call["output_config"] == {"effort": "medium"} and call["fallbacks"] == "default" and call["betas"] == ["server-side-fallback-2026-07-01"]
     # 実際に答えたモデルを記録し、料金もそのモデルで見積もる（料金表に無ければ出さない）
     assert claude.read_usage()[-1].served_by == "claude-opus-4-8" and claude.read_usage()[-1].cost is None
+
+
+@pytest.mark.parametrize(
+    "head, mime",
+    [(b"\x89PNG\r\n\x1a\n", "image/png"), (b"\xff\xd8\xff\xe0", "image/jpeg"), (b"GIF89a", "image/gif"),
+     (b"RIFF\x00\x00\x00\x00WEBPVP8 ", "image/webp"), (b"BM\x00\x00", "image/bmp")],
+)
+def test_openai_compatible_image_type(monkeypatch: pytest.MonkeyPatch, head: bytes, mime: str) -> None:
+    """OpenAI 互換の API にも、画像の種類を中身のとおりに伝える（webp などを image/jpeg と偽らない）。"""
+    import io
+    import json
+
+    sent: list[Any] = []
+
+    def urlopen(req: Any, timeout: float = 0) -> Any:
+        sent.append(json.loads(req.data))
+        return io.BytesIO(b'{"choices": [{"message": {"content": "{}"}}]}')
+
+    monkeypatch.setattr(organize.urllib.request, "urlopen", urlopen)
+    organize.openai_generate("http://localhost:1/v1", "m", OrganizeConfig(), "読んで", head)
+    assert sent[0]["messages"][0]["content"][1]["image_url"]["url"].startswith(f"data:{mime};base64,")
 
 
 def test_failures(fake: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
