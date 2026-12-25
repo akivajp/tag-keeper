@@ -4,7 +4,7 @@
 `pip install 'tag-keeper[claude]'`）。エフォート（考える深さ）は「モデル名:エフォート@anthropic」で指定する::
 
     claude-haiku-5-5@anthropic          # エフォートは [organize] claude_effort（空ならモデルの既定）
-    claude-opus-5-5:low@anthropic       # low / medium / high / xhigh / max
+    claude-opus-5-6:low@anthropic       # low / medium / high / xhigh / max
 
 - API キーは、[organize] anthropic_key_file のファイル（1行）、環境変数 TAG_KEEPER_ANTHROPIC_KEY、ANTHROPIC_API_KEY の順に探す
 - 送り先は [organize] anthropic_url（既定は https://api.anthropic.com）に明示する。環境変数 ANTHROPIC_BASE_URL は読まない

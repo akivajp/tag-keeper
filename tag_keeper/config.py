@@ -292,7 +292,7 @@ class OrganizeConfig:
     # Claude API の送り先（環境変数 ANTHROPIC_BASE_URL は読まない。Claude Code 用のプロキシを指していることがあるため）
     anthropic_url: str = "https://api.anthropic.com"
     # Claude API のモデルのエフォート（low・medium・high・xhigh・max。空ならモデルの既定）。
-    # モデル名に付けたもの（claude-opus-5-5:low@anthropic）が優先
+    # モデル名に付けたもの（claude-opus-5-6:low@anthropic）が優先
     claude_effort: str = ""
 
 

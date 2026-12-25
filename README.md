@@ -568,7 +568,7 @@ through `vision_model`.
 
 The **Claude API** works too: install the optional extra `claude` (`pipx install
 'tag-keeper[claude]'`) and write the model as `claude-haiku-5-5@anthropic`. Set the effort in
-the model name (`claude-opus-5-5:low@anthropic`) or with `claude_effort`. The API key comes
+the model name (`claude-opus-5-6:low@anthropic`) or with `claude_effort`. The API key comes
 from the file in `anthropic_key_file`, or from `TAG_KEEPER_ANTHROPIC_KEY` /
 `ANTHROPIC_API_KEY`. Content goes to Anthropic, so these models count as sending content
 outside. Token use is recorded, and `tag-keeper usage` shows tokens and estimated cost per
