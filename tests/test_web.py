@@ -1102,7 +1102,8 @@ def test_bad_values_are_refused_without_a_server_error(env: dict, url: str, body
 
 def test_bad_urls_are_refused_without_a_server_error(env: dict) -> None:
     run_job(env, "/api/roots/data/scan")
-    assert env["app"].get("/api/history?root=data&path=" + "x" * 300, status=400).json["error"]
+    # btrfs でない場所では、長すぎる名前を調べる前に「btrfs ではない」(409) と断る
+    assert env["app"].get("/api/history?root=data&path=" + "x" * 300, status=(400, 409)).json["error"]
     assert env["app"].get("/api/search?q=%ed%a0%80", status=400).json["error"]
 
 
