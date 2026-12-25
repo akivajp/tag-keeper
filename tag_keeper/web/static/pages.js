@@ -981,7 +981,9 @@ function searchState(params) {
     untagged: params.get('untagged') === '1',
     direct: params.get('direct') === '1',
     // 並び順（mtime: 更新が新しい順／added: カタログに追加された日時が新しい順）
-    order: SEARCH_ORDERS.some(([v]) => v && v === params.get('order')) ? params.get('order') : '',
+    order: !params.get('meaning') && SEARCH_ORDERS.some(([v]) => v && v === params.get('order')) ? params.get('order') : '',
+    // 意味の近い順に並べるときの文（[semantic] を設定しているときだけ、欄を出す）。並び順とは一緒に使えない
+    meaning: params.get('meaning') || '',
   };
 }
 
@@ -991,7 +993,7 @@ function searchQuery(state) {
   state.include.forEach((x) => q.append('t', x));
   state.exclude.forEach((x) => q.append('not', x));
   if (state.mode === 'or') q.set('mode', 'or');
-  for (const k of ['q', 'text', 'kind', 'under', 'after', 'before', 'min', 'max', 'order']) if (state[k]) q.set(k, state[k]);
+  for (const k of ['q', 'text', 'kind', 'under', 'after', 'before', 'min', 'max', 'order', 'meaning']) if (state[k]) q.set(k, state[k]);
   state.attrs.forEach((x) => q.append('attr', x));
   if (state.folders) q.set('folders', '1');
   if (state.gone) q.set('gone', '1');
@@ -1003,7 +1005,7 @@ function searchQuery(state) {
 
 /** 条件が1つでもあるか（何も無ければ探さない）。 */
 function searchHasCondition(s) {
-  return s.include.length || s.exclude.length || s.q || s.text || s.kind || s.under || s.after || s.before || s.min || s.max || s.attrs.length || s.untagged || s.order;
+  return s.include.length || s.exclude.length || s.q || s.text || s.kind || s.under || s.after || s.before || s.min || s.max || s.attrs.length || s.untagged || s.order || s.meaning;
 }
 
 /** 検索の条件を、検索の API の問い合わせにする。 */
@@ -1011,7 +1013,7 @@ function searchApiQuery(state, root, limit, offset = 0) {
   const q = new URLSearchParams({ root, mode: state.mode });
   state.include.forEach((x) => q.append('tag', x));
   state.exclude.forEach((x) => q.append('not', x));
-  for (const k of ['q', 'text', 'kind', 'under', 'after', 'before', 'order']) if (state[k]) q.set(k, state[k]);
+  for (const k of ['q', 'text', 'kind', 'under', 'after', 'before', 'order', 'meaning']) if (state[k]) q.set(k, state[k]);
   const min = parseSize(state.min);
   const max = parseSize(state.max);
   if (min !== null) q.set('min_size', String(min));
@@ -1032,7 +1034,8 @@ let tagListFilter = '';
 
 async function pageTags(main, params) {
   // 検索の条件は URL に持つ（#/search?t=含むタグ&not=除くタグ&mode=and|or&q=名前&text=本文&kind=種類&under=場所
-  // &after=&before=（更新日）&min=&max=（大きさ）&attr=属性の条件&gone=1&nocollapse=1&folders=1&order=mtime|added）。#/tags は前の版の URL
+  // &after=&before=（更新日）&min=&max=（大きさ）&attr=属性の条件&gone=1&nocollapse=1&folders=1&order=mtime|added
+  // &meaning=意味の近い順に並べる文）。#/tags は前の版の URL
   const state = searchState(params);
   // 探すルート（#/search?root=名前。指定が無ければ最初のルート）。条件を変えても同じルートで探す
   const rootParam = params.get('root') || '';
@@ -1215,7 +1218,9 @@ async function pageTags(main, params) {
   setChildren(savedList, saved.length ? saved.map((sv) => {
     const count = h('span', { class: 'muted small num' }, '…');
     const s2 = searchState(new URLSearchParams(sv.query));
-    if (searchHasCondition(s2)) {
+    // 意味の近い順の検索は件数に意味が無く、数えるたびにモデルに問い合わせることになるので数えない
+    if (s2.meaning) count.textContent = '';
+    else if (searchHasCondition(s2)) {
       api(`/api/search?${searchApiQuery(s2, root, 1)}`).then((r) => { count.textContent = num(r.total); }).catch(() => { count.textContent = '?'; });
     }
     const active = searchQuery(state).toString() === new URLSearchParams(sv.query).toString();
@@ -1251,10 +1256,12 @@ async function pageTags(main, params) {
     h('div', { class: 'toolbar' },
       h('input', { type: 'search', placeholder: t('名前やフォルダで探す'), value: state.q, onchange: (e) => { state.q = e.target.value.trim(); go(); } }),
       h('input', { type: 'search', placeholder: t('本文に含む語'), title: t('PDF・Office・テキストの本文から探します（文字の無いスキャンは OCR で読んだもの）'), value: state.text, onchange: (e) => { state.text = e.target.value.trim(); go(); } }),
+      meta.semantic || state.meaning ? h('input', { type: 'search', placeholder: t('意味の近いものを探す'), title: t('文で書くと、本文の意味が近い順に並べます（ほかの条件で絞り込んだ中から 50 件まで）'), value: state.meaning,
+        onchange: (e) => { state.meaning = e.target.value.trim(); if (state.meaning) state.order = ''; go(); } }) : null,
       h('select', { 'aria-label': t('種類'), onchange: (e) => { state.kind = e.target.value; go(); } },
         SEARCH_KINDS.map(([v, label]) => h('option', { value: v, selected: state.kind === v }, t(label)))),
       h('select', { 'aria-label': t('並び順'), title: t('更新・追加が新しい順を選ぶと、ほかの条件が無くても全ファイルを新しい順に並べます（フォルダの構造に関係なく）'),
-        onchange: (e) => { state.order = e.target.value; go(); } },
+        onchange: (e) => { state.order = e.target.value; if (state.order) state.meaning = ''; go(); } },
         SEARCH_ORDERS.map(([v, label]) => h('option', { value: v, selected: state.order === v }, t(label)))),
       h('label', { class: 'small' }, h('input', { type: 'checkbox', checked: state.folders, onchange: (e) => { state.folders = e.target.checked; go(); } }), ' ', t('フォルダも出す')),
       h('label', { class: 'small', title: t('タグが1つも効いていないもの（未整理）だけを出します。フォルダから継承したタグも数えます。') },
@@ -1298,8 +1305,11 @@ async function pageTags(main, params) {
       // 並び順を選んだときは、見出しでの並べ替えも既定をその項目の新しい順にする（パスの順の覚えを持ち込まない）
       const sort = state.order
         ? sortState(`tag-search-${state.order}`, { field: state.order, dir: 'desc' })
-        : sortState('tag-search', { field: 'path', dir: 'asc' });
-      const getters = { name: (x) => x.path.split('/').pop(), path: (x) => x.path, size: (x) => (x.is_dir ? null : x.size), mtime: (x) => x.mtime, added: (x) => x.added || '' };
+        : state.meaning ? sortState('tag-search-meaning', { field: 'rank', dir: 'asc' })
+          : sortState('tag-search', { field: 'path', dir: 'asc' });
+      // 意味の近い順（サーバーの返した順）
+      const ranks = new Map(res.items.map((x, i) => [x.path, i + 1]));
+      const getters = { rank: (x) => ranks.get(x.path), name: (x) => x.path.split('/').pop(), path: (x) => x.path, size: (x) => (x.is_dir ? null : x.size), mtime: (x) => x.mtime, added: (x) => x.added || '' };
       const body = h('tbody');
       const detail = h('div', { class: 'tag-detail' });
       const head = h('tr');
@@ -1331,6 +1341,7 @@ async function pageTags(main, params) {
         setChildren(head,
           h('th', { class: 'check' }, h('input', { type: 'checkbox', title: t('すべて選ぶ'), 'aria-label': t('すべて選ぶ'), checked: live.length > 0 && picked.size === live.length,
             onchange: (e) => { picked.clear(); if (e.target.checked) live.forEach((x) => picked.add(x.path)); updatePicked(); renderRows(); } })),
+          state.meaning ? sortHeader(t('近い順'), 'rank', sort, renderRows, 'num') : null,
           sortHeader(t('名前'), 'name', sort, renderRows), sortHeader(t('場所'), 'path', sort, renderRows, 'hide-narrow'),
           h('th', {}, t('タグ・属性')), sortHeader(t('サイズ'), 'size', sort, renderRows, 'num'), sortHeader(t('更新日時'), 'mtime', sort, renderRows, 'num hide-narrow'),
           // 追加順で並べたときだけ、カタログに追加された日時の列を出す
@@ -1341,10 +1352,11 @@ async function pageTags(main, params) {
           return h('tr', { class: `clickable ${x.gone_at ? 'gone' : ''}`, onclick: () => showDetail(x) },
             h('td', { class: 'check', onclick: (e) => e.stopPropagation() }, h('input', { type: 'checkbox', disabled: !!x.gone_at, checked: picked.has(x.path), 'aria-label': name,
               onchange: (e) => { if (e.target.checked) picked.add(x.path); else picked.delete(x.path); updatePicked(); } })),
+            state.meaning ? h('td', { class: 'num muted' }, num(ranks.get(x.path))) : null,
             h('td', { class: 'path' }, x.is_dir ? '📁 ' : `${fileIcon(name)} `, h('a', { href: '#', class: 'row-link', onclick: (e) => e.preventDefault() }, name),
               x.gone_at ? [' ', h('span', { class: 'badge', title: t('{when} に見えなくなりました', { when: when(x.gone_at) }) }, '今は無い')] : null,
               // 本文で探したときは、一致したところの前後を見せる
-              x.snippet ? h('div', { class: 'snippet muted small' }, highlight(x.snippet, state.text)) : null,
+              x.snippet ? h('div', { class: 'snippet muted small' }, highlight(x.snippet, state.text || state.meaning)) : null,
               x.copies.length ? h('details', { class: 'copies small', onclick: (e) => e.stopPropagation() },
                 h('summary', { class: 'muted' }, t('同じ内容があと {n} か所', { n: num(x.copies.length) })),
                 h('ul', {}, x.copies.map((p) => h('li', {}, h('a', { href: browseHref(root, p.split('/').slice(0, -1).join('/')) }, p))))) : null),

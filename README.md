@@ -104,6 +104,8 @@ $ tag-keeper report ~/CloudSync/OneDrive   # what is probably not worth keeping 
 $ tag-keeper extract                       # read the text of documents into the full-text index
 $ tag-keeper search --text invoice         # search by name, text (--text), kind and tags
 $ tag-keeper search --kind pdf --untagged --order mtime   # PDFs without tags, newest first
+$ tag-keeper embed                         # optional: build the index for search by meaning (needs [semantic] model)
+$ tag-keeper search --meaning "will I be paid if a storm damages the roof"
 ```
 
 - **scan** records path, size, mtime and inode of every file and folder. Renames and
@@ -427,7 +429,7 @@ $ claude mcp add -s user tag-keeper -- tag-keeper --config ~/my.toml mcp  # with
 | Tool | What it does |
 |---|---|
 | `list_roots` | root names, paths, file counts and the last scan |
-| `search` | search by name, text, kind, tags, attributes, folder, date and size (same as the Web UI); `untagged` for items with no tag, `direct_only` to ignore tags inherited from folders; `order` (`mtime`, `added`) sorts newest first across roots; `offset` and `next_offset` page through long results |
+| `search` | search by name, text, kind, tags, attributes, folder, date and size (same as the Web UI); `untagged` for items with no tag, `direct_only` to ignore tags inherited from folders; `order` (`mtime`, `added`) sorts newest first across roots; `offset` and `next_offset` page through long results; `meaning` ranks by meaning when `[semantic]` is set |
 | `get_item` | one item: direct and inherited tags and attributes, relations, identical files; a folder's children |
 | `read_text` | extracted text (PDF, Office documents, OCR, transcripts) |
 | `list_tags` | existing tags (direct count, number of files the tag applies to including inheritance, aliases, parents), attribute definitions, saved searches |
@@ -493,6 +495,25 @@ ocr_lang = "jpn+eng"                 # tesseract languages ("jpn+jpn_vert+eng" f
 ocr_pages = 3                        # pages of a scanned PDF to OCR
 max_chars = 50000                    # text kept per file
 max_mb = 200                         # larger files are not read
+```
+
+Search by meaning (experimental, off by default). With an embedding model set, the text already in
+the full-text index is embedded with ollama (`[organize] ollama_url`) by `tag-keeper embed`, and in
+the background while `serve` runs. `search --meaning`, a field on the search page and the `meaning`
+argument of the MCP `search` tool then rank up to 50 documents by meaning, among those that match
+the other conditions; documents containing every word you typed come first, so numbers and names
+still work. The index lives in the catalog, is rebuilt when the model or these settings change, and
+`tag-keeper embed --clear` removes it. Roots with `allow_cloud = false` are never sent to a cloud
+model or to an ollama that is not on your own network.
+
+```toml
+[semantic]
+model = ""                           # e.g. "embeddinggemma-2:270m" (run `ollama pull` first); "" = off
+chunk_chars = 800                    # text is split into pieces of about this many characters…
+chunk_overlap = 100                  # …sharing this many with the piece before
+max_chunks = 20                      # pieces embedded per file, from the beginning
+query_prompt = ""                    # "" = the model's documented prefix if known; must contain {text}
+document_prompt = ""
 ```
 
 Per root, for coordinating with a sync client:
@@ -590,7 +611,7 @@ the file is redone with `local_model`, which keeps being used for the next 10 mi
    *(done)*
 4. **Placement and structure** — inbox suggestions, folder types and directory cards, a
    structure review, a snapshot watch and a digest. *(done)*
-5. **Maybe later** — semantic search, saved searches as virtual folders (WebDAV), scanning
+5. **Maybe later** — search by meaning for images (for text there is an experimental version), saved searches as virtual folders (WebDAV), scanning
    cloud storage through its API without a local copy, moves between roots.
 
 ## License
