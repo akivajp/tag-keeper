@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -277,3 +278,38 @@ def test_undo_also_reverts_the_decision(tools: AgentTools) -> None:
     tools.undo_plan(res["plan_id"])
     events = DecisionLog(Path(tools.db_path).parent / "decisions").read()
     assert [e["plan_id"] for e in events if e["op"] == "revert"] == [res["plan_id"]]
+
+
+def test_nfd_names_can_be_given_in_nfc(tools: AgentTools, root: Path, tmp_path: Path) -> None:
+    """Mac で作った NFD の名前のものを、NFC のパスで指せる（ディスクの名前は変えない）。"""
+    nfc = "資料/ガイド.txt"
+    nfd = unicodedata.normalize("NFD", nfc)
+    assert nfc != nfd
+    write(root / nfd, "本文のあるファイル")
+    write(root / "docs" / "ポスター.txt", "x")
+    base = ["--config", str(tmp_path / "config.toml"), "--db", str(tmp_path / "data" / "catalog.db")]
+    for cmd in ("scan", "hash", "extract"):
+        assert main([*base, cmd]) == 0
+    assert main([*base, "tag", "data", nfc, "--add", "案内"]) == 0
+    item = tools.get_item("data", nfc)
+    assert (item["path"], item["in_catalog"]) == (nfd, True)
+    assert [t["tag"] for t in item["tags"]["direct"]] == ["案内"]
+    assert "本文" in tools.read_text("data", nfc)["text"]
+    # 既にある NFD のフォルダへ移す。見た目が同じ名前のフォルダをもう1つ作らない
+    write(root / unicodedata.normalize("NFD", "ガレージ") / "k.txt")
+    assert tools.move_items("data", [{"path": "docs/ポスター.txt", "dest": "ガレージ/ポスター.txt"}])["done"]
+    assert [p.name for p in root.iterdir() if unicodedata.normalize("NFC", p.name) == "ガレージ"] == [unicodedata.normalize("NFD", "ガレージ")]
+    # 同じものを両方の表記で指しても1件
+    res = tools.delete_items("data", [nfc, nfd])
+    assert not (root / nfd).exists()
+    tools.undo_plan(res["plan_id"])
+    assert (root / nfd).exists() and not (root / nfc).exists()
+
+
+def test_nfc_and_nfd_twins_are_not_confused(tools: AgentTools, root: Path) -> None:
+    """両方の表記のファイルがあるときは、渡された表記そのもののほうを指す。"""
+    nfd = unicodedata.normalize("NFD", "ガイド.txt")
+    write(root / "ガイド.txt", "nfc")
+    write(root / nfd, "nfd")
+    tools.delete_items("data", ["ガイド.txt"])
+    assert (root / nfd).read_text(encoding="utf-8") == "nfd" and not (root / "ガイド.txt").exists()

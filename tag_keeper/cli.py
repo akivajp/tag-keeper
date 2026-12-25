@@ -572,6 +572,10 @@ def _relpath_in(rc: RootConfig, raw: str, *, must_exist: bool = True) -> str:
         rel = raw.strip("/")
         if any(part in ("", ".", "..") for part in rel.split("/")) and rel:
             raise ConfigError(f"不正なパスです: {raw}")
+    if must_exist:
+        from tag_keeper.web.files import disk_relpath
+
+        rel = disk_relpath(rc.path, rel)
     if must_exist and not (rc.path / rel).exists():
         raise ConfigError(f"ありません: {rc.name}/{rel}")
     return rel

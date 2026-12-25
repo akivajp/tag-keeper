@@ -48,7 +48,7 @@ from tag_keeper.plan import (
 from tag_keeper.syncguard import SyncError, make_guard
 from tag_keeper.tags import TagError, TagStore, normalize_tag
 from tag_keeper.tags import search as tags_search
-from tag_keeper.web.files import PathError, clean_relpath, resolve_within
+from tag_keeper.web.files import PathError, clean_relpath, disk_relpath, resolve_within
 # 属性の条件の解析と照合は、Web の画面の検索と同じものを使う（結果をそろえるため）
 from tag_keeper.web.server import _attrs_match, _parse_attr_cond
 
@@ -128,6 +128,8 @@ class AgentTools:
                 raise PathError(f"ルート {rc.name} の外を指しています: {raw}") from e
             raw = "" if raw == "." else raw
         rel = clean_relpath(raw)
+        if must_exist:
+            rel = disk_relpath(rc.path, rel)
         if must_exist and not resolve_within(rc.path, rel).exists():
             raise PathError(f"ありません: {rc.name}/{rel}")
         return rel
@@ -534,6 +536,10 @@ class AgentTools:
         for it in items:
             src = self._relpath(rc, str(it.get("path", "")))
             dest = self._relpath(rc, str(it.get("dest", "")), must_exist=False)
+            if "/" in dest:
+                # 既にあるフォルダの表記に合わせる（合わせないと、見た目が同じ名前のフォルダがもう1つできる）
+                folder, _, name = dest.rpartition("/")
+                dest = f"{disk_relpath(rc.path, folder)}/{name}"
             if not src or not dest:
                 raise PathError("ルートそのものは動かせません")
             if dest == src:

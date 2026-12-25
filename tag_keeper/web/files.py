@@ -10,6 +10,7 @@ from __future__ import annotations
 import datetime as dt
 import mimetypes
 import os
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +39,28 @@ def resolve_within(base: Path, rel: str) -> Path:
     if real != base_real and base_real not in real.parents:
         raise PathError(f"ルートの外を指しています: {rel}")
     return path
+
+
+def disk_relpath(base: Path, rel: str) -> str:
+    """rel を、ディスクにある名前の表記にそろえる（Mac で作った NFD の名前を、NFC で指せるように。逆も同じ）。
+
+    その表記のものがあればそのまま使う。無ければ、正規化すると同じになる名前がちょうど1つあるときだけ、それに読み替える。
+    見つからないところから先は、渡されたまま返す。
+    """
+    parts = rel.split("/") if rel else []
+    here = base
+    for i, part in enumerate(parts):
+        if not part.isascii() and not os.path.lexists(here / part):
+            key = unicodedata.normalize("NFC", part)
+            try:
+                same = [n for n in os.listdir(here) if unicodedata.normalize("NFC", n) == key]
+            except OSError:
+                break
+            if len(same) != 1:
+                break
+            parts[i] = same[0]
+        here = here / parts[i]
+    return "/".join(parts)
 
 
 def _iso(ts: float) -> str:

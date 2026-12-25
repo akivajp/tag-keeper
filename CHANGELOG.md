@@ -40,6 +40,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   up with the same ID, which mixed their journals and quarantine folders.
 - The web API answers malformed requests (wrong types, names that are too long, broken Unicode,
   a broken `Host` or `Origin` header) with a 4xx error instead of 500.
+- The MCP server and the CLI find a file or folder whose name on disk is NFD (made on a Mac) when
+  the path is given in NFC, and moving into such a folder no longer creates a second folder with
+  the same visible name.
 
 ## [0.28.0] - 2026-12-23
 
