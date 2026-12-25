@@ -43,7 +43,8 @@ def guard(tmp_path: Path) -> tuple[CloudSyncGuard, Path, Path]:
         tmp_path / "cloud-sync",
         f"""echo "cloud-sync $*" >> {calls}
 echo "2026/10/18 19:00:00 INFO  : Documents/old.dat: Deleted" >> {log}
-echo "2026/10/18 19:00:00 INFO  : Documents/other.dat: Deleted" >> {log}
+echo "2026/10/18 19:00:00 INFO  : Documents/other.dat: Moved (server-side)" >> {log}
+echo "2026/10/18 19:00:00 INFO  : Documents/other.dat: Moved into backup dir" >> {log}
 echo "同期を開始します"
 """,
     )

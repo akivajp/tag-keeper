@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A quarantine folder inside a root is not scanned any more; its items were suggested for
   cleanup again, which broke undo of the first plan.
 - Searching under a folder finds it whichever Unicode form (NFC or NFD) its name has.
+- With `cloud-sync`, the number of deletions reflected to the cloud was recorded as 0 when rclone
+  keeps deleted files in a backup folder (`--backup-dir`).
 - `import` reads back an export with U+2028 and similar characters in names, and the CLI
   reports a broken, locked or newer catalog in one line instead of a traceback.
 - Moving, quarantining and undoing never replace a file that another program creates at the

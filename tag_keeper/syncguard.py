@@ -238,8 +238,6 @@ class OneDriveGuard:
         return out
 
 
-# cloud-sync（rclone bisync の定期実行）の出力。-v のログで、消したものは「<パス>: Deleted」と出る
-_RCLONE_DELETED = re.compile(r"INFO\s+: (.+): Deleted\s*$")
 CLOUD_SYNC_BUSY = 75  # cloud-sync の終了コード: 別の同期が動いている
 
 # 同期中の進み具合を、cloud-sync のログ（rclone -v --stats）から読み取るための行の形（rclone v1.7x で確認）
@@ -260,6 +258,7 @@ _PHASES: tuple[tuple[str, str], ...] = (
 _CHANGES = re.compile(r"INFO\s+: (Path[12]): +(\d+) changes: +(\d+) new, +(\d+) modified, +(\d+) deleted")
 _QUEUE = re.compile(r"INFO\s+: - Path[12] +Queue (copy to|delete) ")
 _COPIED = re.compile(r"INFO\s+: (.+): Copied \(")
+# 消したもの。退避先（--backup-dir）を使う同期では、Deleted ではなく Moved into backup dir と出る
 _REMOVED = re.compile(r"INFO\s+: (.+): (?:Deleted|Moved into backup dir)\s*$")
 _ERROR = re.compile(r"(?:ERROR|CRITICAL)\s*: (.*)$")
 # --stats が一定間隔で書く集計（複数行）。転送量の行と件数の行は、どちらも Transferred: で始まる
@@ -586,7 +585,7 @@ class CloudSyncGuard:
             with open(log_path, encoding="utf-8", errors="replace") as f:
                 f.seek(offset)
                 for line in f:
-                    m = _RCLONE_DELETED.search(line)
+                    m = _REMOVED.search(line)
                     if m:
                         on_deleted(m.group(1))
         if code == CLOUD_SYNC_BUSY:
