@@ -34,6 +34,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before its result could be recorded, and an undo that stopped half-way can be run again to
   finish (including putting the tags back).
 - A sync client paused for a plan is resumed even when the journal cannot be written (disk full).
+- A scan overtaken by a move or a quarantine (from the MCP server, the web UI or the CLI) no
+  longer records the move backwards or the moved files as gone.
 
 ## [0.28.0] - 2026-12-23
 

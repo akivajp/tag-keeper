@@ -13,6 +13,7 @@ import pytest
 from conftest import live_paths, write
 from tag_keeper import plan as plan_module
 from tag_keeper import rules
+from tag_keeper import scan as scan_module
 from tag_keeper.cli import main
 from tag_keeper.config import HygieneConfig, SafetyConfig
 from tag_keeper.plan import (
@@ -993,3 +994,79 @@ def test_undo_that_stopped_before_its_record_can_be_finished(
     assert (root / "a.txt").read_text(encoding="utf-8") == "precious"
     assert [t["tag"] for t in tags.tags_of("test", "a.txt")["direct"]] == ["大事"]
     assert live_paths(conn, root_id) == {"a.txt", "keep.txt"}
+
+
+def _during_walk(monkeypatch: pytest.MonkeyPatch, action) -> None:
+    """ツリーをたどり終えてからカタログに書くまでの間に、別のプロセスの操作（action）を1回だけ挟む。"""
+    real = scan_module.walk_tree
+    pending = [action]
+
+    def walk(root: Path, *args, **kwargs):
+        result = real(root, *args, **kwargs)
+        if pending:
+            pending.pop()(result)
+        return result
+
+    monkeypatch.setattr(scan_module, "walk_tree", walk)
+
+
+@pytest.mark.parametrize("unseen", [False, True])
+@pytest.mark.parametrize("path", ["d/a.txt", "d"])
+def test_scan_overtaken_by_a_move_does_not_record_it_backwards(
+    conn: sqlite3.Connection, root_id: int, root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str, unseen: bool
+) -> None:
+    write(root / "d" / "a.txt", "precious")
+    write(root / "keep.txt")
+    scan_root(conn, root_id, root, SAFETY)
+    write(root / "d" / "new.txt", "まだカタログに無い")
+    row_id = conn.execute("SELECT id FROM entries WHERE relpath = 'd/a.txt'").fetchone()["id"]
+    dest = "sub/" + path
+    plan = Plan("p1", "test", root, "", [_move_op(root, path, dest)])
+
+    def move(walk) -> None:
+        run_apply(conn, plan, tmp_path)
+        if unseen:
+            # 移動先を先に、移動元を後に読んだときは、どちらの場所でも見えていない
+            for rel in [r for r in walk.observed if r == path or r.startswith(path + "/")]:
+                del walk.observed[rel]
+
+    _during_walk(monkeypatch, move)
+    res = scan_root(conn, root_id, root, SAFETY)
+    assert (res.moves, res.moved, res.gone, res.held) == ([], 0, 0, 0)
+    now_at = "sub/d/a.txt"
+    assert conn.execute("SELECT id FROM entries WHERE relpath = ? AND gone_at IS NULL", (now_at,)).fetchone()["id"] == row_id
+    # 無くなった場所の行を足さない（次の走査で、消えたものが出ない）
+    res = scan_root(conn, root_id, root, SAFETY)
+    assert (res.moves, res.gone) == ([], 0)
+    assert live_paths(conn, root_id) == {now_at, "sub/d/new.txt" if path == "d" else "d/new.txt", "keep.txt"}
+    assert len(undo_plan(conn, "p1", journal_dir=tmp_path / "journal", snapshot=None).done) == 1
+
+
+def test_scan_overtaken_by_a_quarantine_does_not_bring_the_rows_back(
+    conn: sqlite3.Connection, root_id: int, root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write(root / "d" / "a.txt")
+    write(root / "keep.txt")
+    scan_root(conn, root_id, root, SAFETY)
+    plan = Plan("p1", "test", root, "", [_delete_op(root, "d")])
+    _during_walk(monkeypatch, lambda _walk: run_apply(conn, plan, tmp_path))
+    scan_root(conn, root_id, root, SAFETY)
+    assert live_paths(conn, root_id, files_only=False) == {"keep.txt"}
+
+
+def test_scan_between_a_move_and_its_catalog_update(
+    conn: sqlite3.Connection, root_id: int, root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write(root / "d" / "a.txt")
+    write(root / "keep.txt")
+    scan_root(conn, root_id, root, SAFETY)
+    real = plan_module._append_moved
+
+    def append_then_scan(*args) -> None:
+        real(*args)
+        scan_root(conn, root_id, root, SAFETY)
+
+    monkeypatch.setattr(plan_module, "_append_moved", append_then_scan)
+    run_apply(conn, Plan("p1", "test", root, "", [_move_op(root, "d", "e")]), tmp_path)
+    # 走査が先に新しい場所を記録していても、今あるものを消えたことにしない
+    assert live_paths(conn, root_id, files_only=False) == {"e", "e/a.txt", "keep.txt"}

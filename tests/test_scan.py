@@ -614,3 +614,23 @@ def test_two_scans_at_the_same_time_do_not_collide(conn: sqlite3.Connection, roo
     t.join(30)
     assert errors == []
     assert live_paths(conn, root_id) == {"a.txt", "b.txt"}
+
+
+def test_folder_replaced_by_a_link_is_still_a_move(conn: sqlite3.Connection, root_id: int, root: Path) -> None:
+    """フォルダを移して元の場所にリンクを置いたとき、前の場所もリンク越しに見えるが、移動として扱う。"""
+    write(root / "a" / "x.txt")
+    write(root / "keep.txt")
+    scan_root(conn, root_id, root, SAFETY)
+    (root / "a").rename(root / "b")
+    (root / "a").symlink_to(root / "b")
+    res = scan_root(conn, root_id, root, SAFETY)
+    assert res.moves == [("a", "b")]
+    assert live_paths(conn, root_id) == {"b/x.txt", "keep.txt"}
+
+
+def test_newly_excluded_files_leave_the_catalog(conn: sqlite3.Connection, root_id: int, root: Path) -> None:
+    for name in ("cache/x.txt", "skip/y.txt", "keep.txt"):
+        write(root / name)
+    scan_root(conn, root_id, root, SAFETY)
+    scan_root(conn, root_id, root, SAFETY, exclude=["cache"], exclude_paths=["skip"])
+    assert live_paths(conn, root_id) == {"keep.txt"}

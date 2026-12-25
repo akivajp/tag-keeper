@@ -188,6 +188,75 @@ def _under_any(relpath: str, dirs: Iterable[str]) -> bool:
     return False
 
 
+def _observe_now(root: Path, relpath: str) -> Observation | None:
+    """relpath の今の状態を読み直す。無ければ（途中のフォルダがシンボリックリンクに変わっていても）None。"""
+    try:
+        parent = root
+        for part in relpath.split("/")[:-1]:
+            parent = parent / part
+            if parent.is_symlink():
+                return None  # 走査はリンクをたどらない
+        st = os.lstat(root / relpath)
+    except OSError:
+        return None
+    if stat.S_ISDIR(st.st_mode):
+        return Observation(True, 0, st.st_mtime_ns, st.st_ino)
+    if stat.S_ISREG(st.st_mode):
+        return Observation(False, st.st_size, st.st_mtime_ns, st.st_ino)
+    return None
+
+
+def _drop_stale_observations(
+    root: Path,
+    live: dict[str, sqlite3.Row],
+    observed: dict[str, Observation],
+    unreadable: list[str],
+    skipped: Callable[[str], bool],
+    quarantined: Iterable[tuple[int, bool]],
+) -> None:
+    """たどっている間に動いたものの観測を、今の状態に直す（observed を書き換える）。
+
+    ツリーをたどるのには時間がかかるので、その間に別のプロセス（MCP・Web・CLI のプランの実行など）が動かしたものは、
+    前の場所で観測しているか、どちらの場所でも観測していないことがある。そのままカタログと比べると、
+    「新しい場所から前の場所へ動いた」や「消えた」と記録してしまう。移動か消失に見えるものだけを確かめ直す。
+
+    Args:
+        root: ルートの絶対パス。
+        live: カタログで存在中の行（相対パス → 行）。
+        observed: 走査の観測。
+        unreadable: 読めなかったフォルダ。
+        skipped: 走査の対象外のパスかを返す関数。
+        quarantined: 走査を始めてから隔離されたものの（inode, フォルダか）。
+    """
+    by_inode = {(row["inode"], bool(row["is_dir"])) for row in live.values()} | set(quarantined)
+    stale: set[str] = set()
+    for rel, ob in list(observed.items()):
+        row = live.get(rel)
+        if (ob.inode, ob.is_dir) not in by_inode or (row is not None and row["inode"] == ob.inode):
+            continue
+        now = _observe_now(root, rel)
+        if now is not None and (now.inode, now.is_dir) == (ob.inode, ob.is_dir):
+            continue
+        if now is not None:
+            observed[rel] = now
+        else:
+            del observed[rel]
+            if ob.is_dir:
+                stale.add(rel)
+    if stale:
+        # もう無いフォルダの中身。途中で足されたものなど、カタログに無いものも、そこにはもう無い
+        for rel in [r for r in observed if any(r[:i] in stale for i, c in enumerate(r) if c == "/")]:
+            del observed[rel]
+    seen = {(ob.inode, ob.is_dir) for ob in observed.values()}
+    for rel, row in live.items():
+        # 別の場所で観測できているものは、そちらへ動いた（大文字・小文字を区別しない所での改名では、前の名前でも見える）
+        if rel in observed or (row["inode"], bool(row["is_dir"])) in seen or _under_any(rel, unreadable) or skipped(rel):
+            continue
+        now = _observe_now(root, rel)
+        if now is not None:
+            observed[rel] = now
+
+
 def _find_displacements(
     live: dict[str, sqlite3.Row], observed: dict[str, Observation], unreadable: list[str]
 ) -> dict[str, str]:
@@ -282,7 +351,9 @@ def scan_root(
     """
     check_root_available(root)
     started_at = utcnow()
-    walk = walk_tree(root, exclude, on_progress, exclude_paths)
+    patterns = list(exclude)
+    skip_paths = {unicodedata.normalize("NFC", p) for p in exclude_paths}
+    walk = walk_tree(root, patterns, on_progress, skip_paths)
     observed = walk.observed
     now = utcnow()
     res = ScanResult(seen=len(observed), unreadable=len(walk.unreadable))
@@ -300,6 +371,24 @@ def scan_root(
                 (root_id,),
             )
         }
+
+        def skipped(rel: str) -> bool:
+            """走査の対象外か（自身か、途中のフォルダが除外されている）。"""
+            parts = rel.split("/")
+            for i in range(1, len(parts) + 1):
+                sub = "/".join(parts[:i])
+                if (patterns and is_excluded(sub, parts[i - 1], patterns)) or unicodedata.normalize("NFC", sub) in skip_paths:
+                    return True
+            return False
+
+        quarantined = [
+            (r["inode"], bool(r["is_dir"]))
+            for r in conn.execute(
+                "SELECT inode, is_dir FROM entries WHERE root_id = ? AND gone_by = 'plan' AND gone_at >= ?", (root_id, started_at)
+            )
+        ]
+        _drop_stale_observations(root, live, observed, walk.unreadable, skipped, quarantined)
+        res.seen = len(observed)
 
         # 既知のパスに移ってきたもの（新パス → 旧パス）
         displaced = _find_displacements(live, observed, walk.unreadable)
