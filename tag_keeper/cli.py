@@ -28,6 +28,7 @@ import argparse
 import json
 import logging
 import re
+import sqlite3
 import sys
 from collections.abc import Sequence
 from datetime import datetime
@@ -53,7 +54,7 @@ from rich.table import Table
 
 from tag_keeper import __version__, rules
 from tag_keeper import extract as extract_mod
-from tag_keeper.catalog import connect, ensure_root, last_scan
+from tag_keeper.catalog import CatalogVersionError, connect, ensure_root, last_scan
 from tag_keeper.config import (
     Config,
     ConfigError,
@@ -727,7 +728,8 @@ def cmd_import(args: argparse.Namespace, config: Config) -> int:
     """export で書き出した JSONL を読み込む（この端末のタグのログに追記する。既にあるものは飛ばす）。"""
     events = []
     try:
-        lines = args.file.read_text(encoding="utf-8").splitlines()
+        # splitlines は U+2028 などでも切るので、改行だけで分ける（書き出しは名前の中のそれらをそのまま書く）
+        lines = args.file.read_text(encoding="utf-8").split("\n")
     except (OSError, UnicodeDecodeError) as e:
         raise ConfigError(f"{args.file} を読めません: {e}") from e
     for n, line in enumerate(lines, 1):
@@ -1439,8 +1441,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         config = load_config(args.config)
         return int(args.func(args, config))
-    except (ConfigError, PlanError, SnapshotError, SyncError, TagError) as e:
+    except (CatalogVersionError, ConfigError, PlanError, SnapshotError, SyncError, TagError) as e:
         log.error("%s", e)
+        return 2
+    except sqlite3.DatabaseError as e:
+        # 壊れている・ほかの処理がロックを持ち続けている・ディスクが一杯、など
+        log.error("カタログを使えません: %s（%s）", args.db, e, exc_info=args.verbose)
         return 2
 
 

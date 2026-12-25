@@ -203,3 +203,36 @@ def test_serve_reports_a_port_in_use(tmp_path: Path) -> None:
         s.listen()
         port = s.getsockname()[1]
         assert main(["--db", str(tmp_path / "c.db"), "serve", "--port", str(port)]) == 2
+
+
+def test_export_with_unicode_line_separators_can_be_imported(tmp_path: Path) -> None:
+    """U+2028 などを含むファイル名・理由があっても、書き出したものを読み込み直せる。"""
+    from tag_keeper.tags import TagStore
+
+    cfg = write(tmp_path / "c.toml", f'[tags]\ndir = "{tmp_path / "tags"}"\n')
+    TagStore(tmp_path / "tags").add("data", ["a\u2028b\u0085c.pdf"], "請求書")
+    out = tmp_path / "out.jsonl"
+    base = ["--config", str(cfg), "--db", str(tmp_path / "c.db")]
+    assert main([*base, "export", "-o", str(out)]) == 0
+    new = write(tmp_path / "new.toml", f'[tags]\ndir = "{tmp_path / "tags2"}"\n')
+    assert main(["--config", str(new), "--db", str(tmp_path / "c.db"), "import", str(out)]) == 0
+    assert TagStore(tmp_path / "tags2").items_with("請求書") == [("data", "a\u2028b\u0085c.pdf")]
+    # JSON としては読めるが、イベントでない行
+    write(out, "[1]\n")
+    assert main(["--config", str(new), "--db", str(tmp_path / "c.db"), "import", str(out)]) == 2
+
+
+def test_unusable_catalog_is_reported_without_a_traceback(tmp_path: Path) -> None:
+    import sqlite3
+
+    root = tmp_path / "root"
+    write(root / "a.txt")
+    cfg = write(tmp_path / "c.toml", f'[[roots]]\nname = "data"\npath = "{root}"\n')
+    # 新しい版の tag-keeper が作ったカタログ
+    newer = tmp_path / "newer.db"
+    with sqlite3.connect(newer) as c:
+        c.execute("PRAGMA user_version = 99")
+    assert main(["--config", str(cfg), "--db", str(newer), "roots"]) == 2
+    # 壊れたカタログ
+    broken = write(tmp_path / "broken.db", b"not a database" * 100)
+    assert main(["--config", str(cfg), "--db", str(broken), "roots"]) == 2

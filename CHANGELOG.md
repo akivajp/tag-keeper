@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A quarantine folder inside a root is not scanned any more; its items were suggested for
   cleanup again, which broke undo of the first plan.
 - Searching under a folder finds it whichever Unicode form (NFC or NFD) its name has.
+- `import` reads back an export with U+2028 and similar characters in names, and the CLI
+  reports a broken, locked or newer catalog in one line instead of a traceback.
 
 ## [0.28.0] - 2026-12-23
 
