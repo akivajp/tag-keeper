@@ -319,10 +319,18 @@ class TagStore:
     def _files(self) -> list[Path]:
         return sorted(self.tags_dir.glob("*.jsonl")) if self.tags_dir.exists() else []
 
+    def _current_stamp(self) -> tuple[tuple[str, int, int], ...]:
+        """ログのファイルの今の状態（名前・更新日時・大きさ）。"""
+        out = []
+        for f in self._files():
+            st = f.stat()
+            out.append((f.name, st.st_mtime_ns, st.st_size))
+        return tuple(out)
+
     def reload_if_changed(self) -> None:
         """ログのファイルが前回の読み込みから変わっていれば、読み直す。"""
         with self.lock:
-            stamp = tuple((f.name, f.stat().st_mtime_ns, f.stat().st_size) for f in self._files())
+            stamp = self._current_stamp()
             if stamp == self._stamp:
                 return
             events: list[dict[str, Any]] = []
@@ -518,11 +526,17 @@ class TagStore:
             return
         with self.lock:
             self.reload_if_changed()
-            append_jsonl(self.log_path, events)
+            before = {name: (mtime, size) for name, mtime, size in self._stamp}
+            written = append_jsonl(self.log_path, events)
             for ev in events:
                 self._apply(ev)
-            files = self._files()
-            self._stamp = tuple((f.name, f.stat().st_mtime_ns, f.stat().st_size) for f in files)
+            stamp = self._current_stamp()
+            own = self.log_path.name
+            ours_only = {name: size for name, _mtime, size in stamp if name == own} == {own: before.pop(own, (0, 0))[1] + written}
+            others_same = before == {name: (mtime, size) for name, mtime, size in stamp if name != own}
+            # 読み直してからここまでの間に、別のプロセス（Web の画面と MCP サーバーなど）も書いていたら、
+            # その分はまだ読んでいない。読んだことにせず、次に使うときに読み直す
+            self._stamp = stamp if ours_only and others_same else ()
 
     def add(self, root: str, paths: Iterable[str], tag: str, source: str = "manual") -> int:
         """アイテムにタグを付ける（別名なら正式な名前で付ける）。既に付いているものは飛ばす。付けた件数を返す。"""
@@ -1157,6 +1171,8 @@ class TagStore:
         """
         counts: Counter[str] = Counter()
         for n, ev in enumerate(events, 1):
+            if not isinstance(ev, dict):
+                raise TagError(f"{n} 行目はイベントではありません")
             op = ev.get("op")
             try:
                 if op == "attr-def":

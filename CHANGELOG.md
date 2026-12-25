@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Saving which items to skip can no longer destroy the plan file when the write fails.
 - Two scans of the same root at the same time (the web server's automatic scan and `tag-keeper
   scan`) no longer fail with a UNIQUE constraint error.
+- Tags written by another process on the same machine (the web server and the MCP server, for
+  example) at the same moment are no longer missed until the next change.
 
 ## [0.28.0] - 2026-12-23
 

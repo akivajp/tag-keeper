@@ -439,3 +439,24 @@ def test_truncated_log_keeps_working(tmp_path: Path) -> None:
     again = TagStore(tmp_path / "tags", host="a")
     assert [t["tag"] for t in again.tags_of("r", "a")["direct"]] == ["会社:甲"]
     assert [t["tag"] for t in again.tags_of("r", "b")["direct"]] == ["会社:乙"]
+
+
+def test_changes_by_another_process_during_an_append_are_not_missed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """同じ端末の別のプロセス（Web の画面と MCP サーバーなど）が、追記の直前に書いた分も見える。"""
+    import tag_keeper.tags as tags_mod
+
+    web = TagStore(tmp_path, host="pc")
+    agent = TagStore(tmp_path, host="pc")
+    web.add("r", ["first.txt"], "a")
+    real = tags_mod.append_jsonl
+
+    def append_after_agent(path: Path, records) -> int:
+        # web が読み直してから追記するまでの間に、agent が書き込む
+        monkeypatch.setattr(tags_mod, "append_jsonl", real)
+        agent.add("r", ["agent.txt"], "b")
+        return real(path, records)
+
+    monkeypatch.setattr(tags_mod, "append_jsonl", append_after_agent)
+    web.add("r", ["web.txt"], "a")
+    assert web.items_with("b") == [("r", "agent.txt")]
+    assert sorted(web.items_with("a")) == [("r", "first.txt"), ("r", "web.txt")]

@@ -298,21 +298,26 @@ def record_move(
     )
 
 
-def append_jsonl(path: Path, records: Iterable[dict[str, Any]]) -> None:
+def append_jsonl(path: Path, records: Iterable[dict[str, Any]]) -> int:
     """追記専用のログ（JSONL）に書き足し、すぐにディスクへ書き出す。
 
     電源断や容量不足で最後の行が途中で切れていたら、改行を足してから書く
     （そのまま続けると2行がつながり、新しい記録まで読めなくなる）。
+
+    Returns:
+        ファイルに書き足したバイト数（足した改行を含む）。
     """
     path.parent.mkdir(parents=True, exist_ok=True)
+    data = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in records).encode("utf-8")
     with path.open("ab+") as f:
         if f.seek(0, os.SEEK_END) > 0:
             f.seek(-1, os.SEEK_END)
             if f.read(1) != b"\n":
-                f.write(b"\n")
-        f.write("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in records).encode("utf-8"))
+                data = b"\n" + data
+        f.write(data)
         f.flush()
         os.fsync(f.fileno())
+    return len(data)
 
 
 def last_scan(conn: sqlite3.Connection, root_id: int) -> sqlite3.Row | None:
