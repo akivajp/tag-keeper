@@ -671,6 +671,14 @@ def _take_post(snapshot: SnapshotTaker | None, pre: int | None, description: str
     return number
 
 
+def _append_or_warn(journal: Path, record: dict[str, Any]) -> None:
+    """同期の経過を実行記録に残す。書けなくても（ディスクが一杯など）警告に留め、止めた同期の再開まで進める。"""
+    try:
+        _append(journal, record)
+    except OSError as e:
+        log.error("実行記録を書けませんでした（%s）: %s", e.strerror, record["event"])
+
+
 def _flush_and_resume(
     sync: SyncGuard,
     journal: Path,
@@ -707,25 +715,25 @@ def _flush_and_resume(
             sync.flush(max_children, on_deleted=on_deleted, on_line=rep.note)
         except SyncError as e:
             log.error("削除をクラウドに反映できませんでした。常駐の同期は止めたままです: %s", e)
-            _append(journal, {"event": "sync-error", "detail": str(e)})
+            _append_or_warn(journal, {"event": "sync-error", "detail": str(e)})
             return str(e)
-        _append(journal, {"event": "sync-flush", "deleted": len(seen), "expected": len(expected)})
+        _append_or_warn(journal, {"event": "sync-flush", "deleted": len(seen), "expected": len(expected)})
     else:
         log.info("変更が少ないので、クラウドへの反映は次の定期の同期に任せます")
-        _append(journal, {"event": "sync-flush-skipped", "expected": len(expected)})
+        _append_or_warn(journal, {"event": "sync-flush-skipped", "expected": len(expected)})
     if not restart:
         # 利用者が止めていた同期は、止めたままにしておく（勝手に動かし始めない）
         log.info("同期は実行の前から止まっていたので、再開しません")
-        _append(journal, {"event": "sync-resume", "restarted": False})
+        _append_or_warn(journal, {"event": "sync-resume", "restarted": False})
         return None
     rep.phase("常駐の同期を再開")
     try:
         sync.resume()
     except SyncError as e:
         log.error("常駐の同期を再開できませんでした: %s", e)
-        _append(journal, {"event": "sync-error", "detail": str(e)})
+        _append_or_warn(journal, {"event": "sync-error", "detail": str(e)})
         return str(e)
-    _append(journal, {"event": "sync-resume"})
+    _append_or_warn(journal, {"event": "sync-resume"})
     return None
 
 
@@ -815,15 +823,17 @@ def apply_plan(
             # 返り値の無い古い実装（None）は、これまでどおり再開する
             was_active = sync.pause() is not False
         except SyncError as e:
-            _append(journal, {"event": "abort", "detail": str(e)})
+            _append_or_warn(journal, {"event": "abort", "detail": str(e)})
             raise
-        _append(
-            journal,
-            {"event": "sync-pause", "client": sync.name, "max_children": max_children, "was_active": was_active},
-        )
 
-    rep.phase("実行（隔離・移動）", total=len(ops))
     try:
+        if use_sync:
+            assert sync is not None
+            _append(
+                journal,
+                {"event": "sync-pause", "client": sync.name, "max_children": max_children, "was_active": was_active},
+            )
+        rep.phase("実行（隔離・移動）", total=len(ops))
         _append_intents(journal, plan, ops, dest_root, gone_at)
         for op in ops:
             if op.action == ACTION_MOVE:

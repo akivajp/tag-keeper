@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **undo** also finds an item that was moved or quarantined just before a crash or power cut,
   before its result could be recorded, and an undo that stopped half-way can be run again to
   finish (including putting the tags back).
+- A sync client paused for a plan is resumed even when the journal cannot be written (disk full).
 
 ## [0.28.0] - 2026-12-23
 

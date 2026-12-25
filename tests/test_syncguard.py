@@ -5,6 +5,7 @@ onedrive と systemctl は、呼び出しを記録する偽のスクリプトに
 
 from __future__ import annotations
 
+import errno
 import sqlite3
 import stat
 from pathlib import Path
@@ -12,8 +13,10 @@ from pathlib import Path
 import pytest
 
 from conftest import write
+from tag_keeper import plan as plan_module
 from tag_keeper.config import HygieneConfig, SafetyConfig
 from tag_keeper.plan import (
+    PlanError,
     apply_plan,
     build_plan,
     journal_path,
@@ -171,3 +174,27 @@ def test_pause_failure_moves_nothing(
     with pytest.raises(SyncError):
         run_apply(conn, root_id, game_tree, tmp_path, guard)
     assert (game_tree / "Documents" / "DMMGames" / "0.dat").exists()
+
+
+@pytest.mark.parametrize("full_from", ["sync-pause", "quarantine", "sync-flush"])
+def test_sync_is_resumed_even_when_the_journal_cannot_be_written(
+    conn: sqlite3.Connection, root_id: int, game_tree: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, full_from: str
+) -> None:
+    guard, calls = make_guard(tmp_path, game_tree, threshold=5)
+    real = plan_module.append_jsonl
+    full = False
+
+    def append(path: Path, records) -> None:
+        nonlocal full
+        records = list(records)
+        full = full or records[0]["event"] == full_from
+        if full:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        real(path, records)
+
+    monkeypatch.setattr(plan_module, "append_jsonl", append)
+    with pytest.raises((PlanError, OSError), match="No space left"):
+        run_apply(conn, root_id, game_tree, tmp_path, guard)
+    # 止めた同期を、止めたままにしない
+    assert "systemctl --user start onedrive.service" in calls.read_text()
+    assert (tmp_path / "service-state").read_text().strip() == "active"
