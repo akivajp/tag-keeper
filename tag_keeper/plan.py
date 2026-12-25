@@ -108,7 +108,8 @@ def fingerprint(path: Path) -> Fingerprint | None:
     """
     try:
         st = path.lstat()
-    except FileNotFoundError:
+    except (FileNotFoundError, NotADirectoryError):
+        # 親のフォルダが同じ名前のファイルに置き換わったとき（NotADirectoryError）も、対象はもう無い
         return None
     if not path.is_dir() or path.is_symlink():
         return Fingerprint(st.st_ino, 1, st.st_size, st.st_mtime_ns)
@@ -191,7 +192,12 @@ def build_plan(
             continue
         if f.needs_review and not include_review:
             continue
-        fp = fingerprint(root_path / f.relpath)
+        try:
+            fp = fingerprint(root_path / f.relpath)
+        except OSError as e:
+            # 権限が無いなどで確かめられないもの。1件のためにプラン全体を止めない
+            log.warning("状態を確かめられないため、プランに含めません: %s（%s）", f.relpath, e.strerror)
+            continue
         if fp is None:
             log.warning("走査の後に見えなくなったため、プランに含めません: %s", f.relpath)
             continue
@@ -362,7 +368,10 @@ def load_plan(path: Path) -> Plan:
 
 def check_op(plan: Plan, op: PlanOp) -> str | None:
     """操作を今実行できるかを確かめる。できなければ理由を返す（F-PL-2）。"""
-    fp = fingerprint(plan.root_path / op.path)
+    try:
+        fp = fingerprint(plan.root_path / op.path)
+    except OSError as e:
+        return f"状態を確かめられない（{e.strerror}）"
     if fp is None:
         return "見つからない"
     if fp.inode != op.inode:
@@ -384,7 +393,11 @@ def check_op(plan: Plan, op: PlanOp) -> str | None:
             return "移動先がルートの外を指している"
         if os.path.lexists(plan.root_path / op.dest):
             return "移動先に同じ名前のものがある"
-        if rules.case_conflict(plan.root_path, op.dest, op.path):
+        try:
+            conflict = rules.case_conflict(plan.root_path, op.dest, op.path)
+        except OSError as e:
+            return f"移動先を確かめられない（{e.strerror}）"
+        if conflict:
             return "移動先に大文字・小文字だけが違う名前のものがある"
     return None
 

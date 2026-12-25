@@ -396,6 +396,8 @@ const I18N_PATTERNS = [
     '常駐の同期の再開': 'Restart background sync',
   }[m[1]]}: ${m[2]}`],
   [/^(.+) はビルドや実行で作り直せる$/, (m) => `${m[1]} can be rebuilt`],
+  [/^状態を確かめられない（(.+)）$/, (m) => `could not be checked (${m[1]})`],
+  [/^移動先を確かめられない（(.+)）$/, (m) => `the destination could not be checked (${m[1]})`],
   [/^(\S+) の複製$/, (m) => `replica of ${m[1]}`],
   [/^ルート (\S+)$/, (m) => `root ${m[1]}`],
   [/^拡張子の無いファイルが ([\d,]+) 件中 ([\d,]+) 件$/, (m) => `${m[2]} of ${m[1]} files have no extension`],

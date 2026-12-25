@@ -2,24 +2,30 @@
 
 from __future__ import annotations
 
+import errno
 import os
+import shutil
 import sqlite3
 from pathlib import Path
 
 import pytest
 
 from conftest import live_paths, write
+from tag_keeper import plan as plan_module
 from tag_keeper import rules
 from tag_keeper.cli import main
 from tag_keeper.config import HygieneConfig, SafetyConfig
 from tag_keeper.plan import (
     Plan,
     PlanError,
+    PlanOp,
     SnapshotError,
     apply_plan,
     build_plan,
+    fingerprint,
     journal_path,
     load_plan,
+    set_skips,
     undo_plan,
     write_plan,
 )
@@ -673,3 +679,47 @@ def test_undo_still_works_after_the_moved_file_was_edited(conn: sqlite3.Connecti
     scan_root(conn, root_id, root, SAFETY)
     result = undo_plan(conn, plan.id, journal_dir=tmp_path / "journal", snapshot=None)
     assert result.outcomes[0].done and (root / "a.txt").read_text() == "edited"
+
+
+def _move_op(root: Path, src: str, dest: str) -> PlanOp:
+    """src を dest へ移す操作（今の状態を控えたもの）。"""
+    fp = fingerprint(root / src)
+    assert fp is not None
+    return PlanOp("move", src, (root / src).is_dir(), fp.files, fp.size, fp.inode, fp.mtime_ns, dest=dest)
+
+
+def _delete_op(root: Path, src: str) -> PlanOp:
+    """src を隔離する操作（今の状態を控えたもの）。"""
+    fp = fingerprint(root / src)
+    assert fp is not None
+    return PlanOp("quarantine", src, (root / src).is_dir(), fp.files, fp.size, fp.inode, fp.mtime_ns)
+
+
+def test_apply_goes_on_when_a_parent_folder_became_a_file(conn: sqlite3.Connection, root_id: int, root: Path, tmp_path: Path) -> None:
+    write(root / "a" / "x.tmp")
+    write(root / "b" / "y.tmp")
+    scan_root(conn, root_id, root, SAFETY)
+    plan = Plan("p1", "test", root, "", [_delete_op(root, "a/x.tmp"), _delete_op(root, "b/y.tmp")])
+    # プランを作った後に、フォルダ a が同じ名前のファイルに置き換わった
+    shutil.rmtree(root / "a")
+    write(root / "a", "now a file")
+    result = run_apply(conn, plan, tmp_path)
+    assert [o.path for o in result.skipped] == ["a/x.tmp"]
+    assert [o.path for o in result.done] == ["b/y.tmp"]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root は権限の無いフォルダも読める")
+def test_plan_and_apply_go_on_past_an_unreadable_folder(conn: sqlite3.Connection, root_id: int, root: Path, tmp_path: Path) -> None:
+    write(root / "a" / "x.tmp")
+    write(root / "b" / "y.tmp")
+    scan_root(conn, root_id, root, SAFETY)
+    report = build_report(conn, root_id, "test", HYGIENE)
+    full = build_plan(report, "test", root)
+    (root / "a").chmod(0)
+    try:
+        assert [op.path for op in build_plan(report, "test", root).ops] == ["b/y.tmp"]
+        result = run_apply(conn, full, tmp_path)
+    finally:
+        (root / "a").chmod(0o755)
+    assert [o.path for o in result.done] == ["b/y.tmp"]
+    assert [o.path for o in result.skipped] == ["a/x.tmp"]
