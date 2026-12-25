@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   example) at the same moment are no longer missed until the next change.
 - A quarantine folder inside a root is not scanned any more; its items were suggested for
   cleanup again, which broke undo of the first plan.
+- Searching under a folder finds it whichever Unicode form (NFC or NFD) its name has.
 
 ## [0.28.0] - 2026-12-23
 

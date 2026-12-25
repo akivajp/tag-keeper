@@ -425,8 +425,11 @@ def find_entries(
         args.extend(f"%{_like_escape(f)}%" for f in forms)
     if under:
         # LIKE は % や _ を含むフォルダ名で誤るので、先頭の部分文字列で比べる
-        sql += " AND (relpath = ? OR substr(relpath, 1, ?) = ?)"
-        args.extend([under, len(under) + 1, under + "/"])
+        # 名前と同じく、NFC と NFD の両方の表記で比べる
+        forms = list(dict.fromkeys([under, *(unicodedata.normalize(form, under) for form in ("NFC", "NFD"))]))
+        sql += " AND (" + " OR ".join(["relpath = ? OR substr(relpath, 1, ?) = ?"] * len(forms)) + ")"
+        for f in forms:
+            args.extend([f, len(f) + 1, f + "/"])
     if after:
         sql += " AND mtime_ns >= ?"
         args.append(_day_start_ns(after))

@@ -493,3 +493,14 @@ def test_dates_out_of_range_are_value_errors(conn: sqlite3.Connection, root_id: 
     for cond in ({"before": "9999-12-31"}, {"after": "0001-01-01"}):
         with pytest.raises(ValueError):
             find_entries(conn, root_id, **cond)
+
+
+def test_search_under_a_folder_named_in_nfd(conn: sqlite3.Connection, root_id: int, root: Path) -> None:
+    """Mac で作ったフォルダ（濁点が分かれた NFD の名前）も、キーボードで打った名前（NFC）で場所を絞れる。"""
+    import unicodedata
+
+    nfd = unicodedata.normalize("NFD", "データ")
+    write(root / nfd / "a.txt")
+    scan_root(conn, root_id, root, SafetyConfig())
+    assert [r["relpath"] for r in fulltext.find_entries(conn, root_id, under="データ")] == [f"{nfd}/a.txt"]
+    assert [r["relpath"] for r in fulltext.find_entries(conn, root_id, under=nfd)] == [f"{nfd}/a.txt"]
