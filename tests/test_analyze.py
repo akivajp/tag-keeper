@@ -339,3 +339,29 @@ def test_odd_answers_do_not_break_reading(conn: sqlite3.Connection, root_id: int
     monkeypatch.setattr(organize, "ollama_generate", lambda oc, prompt, image=None, **kw: {"doc_type": "請求書", "labels": 3})
     done = analyze.run_pending(conn, root_id, rc, config)
     assert [(a.error, a.data["doc_type"], a.data["labels"]) for a in done] == [("", "請求書", [])]
+
+
+def test_photos_without_ocr_text_are_read_as_images(
+    conn: sqlite3.Connection, root_id: int, root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """OCR で文字が出なかった写真は、空の書類としてではなく画像として読み、説明で探せる。読み直せば説明も新しくなる。"""
+    from tag_keeper import extract
+
+    write(root / "lake.png", b"\x89PNG photo")
+    write(root / "receipt.png", b"\x89PNG receipt")
+    scan_root(conn, root_id, root, SAFETY)
+    hash_root(conn, root_id, root)
+    sha = {r["relpath"]: r["sha256"] for r in conn.execute("SELECT relpath, sha256 FROM entries WHERE is_dir = 0")}
+    # [extract] ocr_images = true で、画像も OCR にかけた後の状態
+    fulltext.store(conn, sha["lake.png"], extract.Extracted("ocr", ""))
+    fulltext.store(conn, sha["receipt.png"], extract.Extracted("ocr", "領収書 株式会社サンプル 合計 12,345円 2026年10月31日 上記正に領収いたしました"))
+    assert {t.relpath: t.kind for t in analyze.pending(conn, root_id)} == {"lake.png": "image", "receipt.png": "document"}
+    rc = RootConfig(name="test", path=root)
+    config = Config(roots=[rc])
+    config.tags.dir = tmp_path / "tags"
+    monkeypatch.setattr(organize, "image_model", lambda oc: "local-vision")
+    for words in ("湖と山の写真", "夕焼けの海岸"):
+        monkeypatch.setattr(organize, "ollama_generate", lambda *a, words=words, **k: {"kind": "photo", "description": words, "labels": []})
+        analyze.run_pending(conn, root_id, rc, config, paths=["lake.png"], force=True)
+        assert [r["relpath"] for r in fulltext.find_entries(conn, root_id, text=words)] == ["lake.png"]
+    assert fulltext.find_entries(conn, root_id, text="湖と山の写真") == []

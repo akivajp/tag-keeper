@@ -206,7 +206,8 @@ def pending(
 ) -> list[Target]:
     """まだ読み取っていないもの（新しいものから）。paths を渡せば、その中から選ぶ（force なら読み取り済みでも選ぶ）。
 
-    書類は本文を抽出済みのもの（pdftotext・office・text・ocr）、画像は jpg・png などの画像ファイル。
+    書類は本文を抽出済みのもの（pdftotext・office・text・ocr）、画像は jpg・png などの画像ファイル
+    （OCR で文字を読み取れた画像は、書類として本文を読む）。
     本文を索引に入れないフォルダ（no_extract。配下も含む）の中は、paths で名指ししたものを除いて対象にしない
     （画像の説明を索引に入れてしまうため）。
     """
@@ -215,7 +216,8 @@ def pending(
     wanted = set(paths) if paths is not None else None
     closed = [unicodedata.normalize("NFC", p) for p in no_extract]
     rows = conn.execute(
-        "SELECT e.relpath, e.sha256, e.mtime_ns, x.method, a.sha256 AS done FROM entries e"
+        # 本文は長いので、文字の有無を見る先頭の少しだけを読む
+        "SELECT e.relpath, e.sha256, e.mtime_ns, x.method, substr(x.text, 1, 200) AS head, a.sha256 AS done FROM entries e"
         " LEFT JOIN extracts x ON x.sha256 = e.sha256 LEFT JOIN analyses a ON a.sha256 = e.sha256"
         " WHERE e.root_id = ? AND e.gone_at IS NULL AND e.is_dir = 0 AND e.sha256 IS NOT NULL"
         " AND e.hashed_size IS e.size AND e.hashed_mtime_ns IS e.mtime_ns ORDER BY e.mtime_ns DESC",
@@ -230,7 +232,11 @@ def pending(
             continue
         if wanted is None and closed and any(unicodedata.normalize("NFC", rel).startswith(c + "/") for c in closed):
             continue
-        if r["method"] in ("pdftotext", "office", "text", "ocr"):
+        if images and _image_ok(rel) and len(str(r["head"] or "").strip()) < extract.SCAN_THRESHOLD:
+            # OCR にかけても文字がほとんど無かった画像（[extract] ocr_images を有効にしたときの写真など）は、
+            # 空の書類としてではなく、画像として読む
+            kind = "image"
+        elif r["method"] in ("pdftotext", "office", "text", "ocr"):
             kind = "document"
         elif images and _image_ok(rel):
             kind = "image"
@@ -264,10 +270,11 @@ def run_one(conn: sqlite3.Connection, root: Path, target: Target, oc: OrganizeCo
                 raise organize.OllamaError("画像が大きすぎる")
             image = path.read_bytes()
             (data, model), _used, _note = organize.with_fallback(oc, lambda c: analyze_image(c, name, image))
-            # 説明を全文検索の索引に入れる（本文を抽出していない画像だけ。OCR の結果は上書きしない）
+            # 説明を全文検索の索引に入れる（OCR で読んだ文字があれば上書きしない。前に読んだときの説明は新しくする）
             if data.get("description"):
                 desc = extract.Extracted("describe", extract.normalize_text(" ".join([data["description"], *data["labels"]]), 2000))
-                if conn.execute("SELECT 1 FROM extracts WHERE sha256 = ?", (target.sha256,)).fetchone() is None:
+                cur = conn.execute("SELECT method, text FROM extracts WHERE sha256 = ?", (target.sha256,)).fetchone()
+                if cur is None or cur["method"] == "describe" or not str(cur["text"]).strip():
                     fulltext.store(conn, target.sha256, desc)
         a = Analysis(target.sha256, target.kind, model, data, "", utcnow())
     except organize.ModelUnavailable:

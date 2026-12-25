@@ -53,6 +53,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   extraction for every file after it; it is recorded as unreadable, like other broken files.
 - Transcribing a batch no longer fails when a transcript or a file name contains U+2028 (or a
   similar character), or when a result is read while it is still being written.
+- With `[extract] ocr_images = true`, photos without text are described as images again (they were
+  sent to the model as empty documents), and reading an image again updates its description in
+  the full-text index.
 
 ## [0.28.0] - 2026-12-23
 
