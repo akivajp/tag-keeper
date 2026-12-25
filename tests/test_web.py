@@ -219,6 +219,7 @@ def test_suggest_queue_feedback_and_decision_log(env: dict, monkeypatch: pytest.
             break
         time.sleep(0.05)
     assert reqs[0]["state"] == "done", reqs
+    assert reqs[0]["new_name"] == "20250414_明細書.pdf"  # 一覧は、開き直さなくても名前を出せる
     sug = app.get("/api/suggestion", {"root": "data", "path": path, "model": "m"}).json["suggestion"]
     assert sug["new_name"] == "20250414_明細書.pdf" and sug["tags"] == ["種別:明細書", "相手:A社"]
 

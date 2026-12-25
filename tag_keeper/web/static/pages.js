@@ -1790,7 +1790,8 @@ async function pageOrganize(main, root) {
   // 一覧の印（待ち・作成中・提案あり）を、待ち行列の様子に合わせて更新する
   const listener = (_b, now) => {
     if (detached(listBody)) { suggestWatch.listeners.delete(listener); return; }
-    for (const f of files) if (now[f.path] && now[f.path].state === 'done' && !f.suggestion) f.suggestion = { new_name: '…' };
+    // できた提案の名前を一覧にも出す（作り直したら、新しい名前に替える）
+    for (const f of files) if (now[f.path] && now[f.path].state === 'done') f.suggestion = { ...f.suggestion, new_name: now[f.path].new_name };
     renderList();
   };
   suggestWatch.listeners.add(listener);

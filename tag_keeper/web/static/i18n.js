@@ -386,6 +386,10 @@ const I18N_EN = {
   '削除をクラウドに反映': 'Sending deletions to the cloud', '隔離を空にする': 'Emptying the quarantine', '常駐の同期を再開': 'Restarting the background sync', '元に戻す ': 'Undo',
   'レポートの作成': 'Building the report', '対象の状態の記録': 'Recording the current state', '変わっていないかの確認': 'Checking for changes',
   '対象の確認': 'Finding the files', '内容の読み取りと提案': 'Reading and suggesting', '書類・画像の読み取り': 'Reading documents and images',
+  // 整理の提案に付く注記（extract.py・organize.py）
+  '文字を取り出せない PDF': 'no text could be extracted from the PDF', '画像（モデルに見せない設定）': 'image (not shown to the model by the settings)',
+  '画像が大きすぎる': 'the image is too large', '内容を読まない種類': 'the contents of this kind of file are not read',
+  '画像を読めるモデルが無いため、名前と場所から判断した': 'no model that reads images is available, so this is based on the name and location',
 };
 
 // サーバーから来る、変数を含む文（正規表現 → 英語）
@@ -397,6 +401,11 @@ const I18N_PATTERNS = [
     '整理の提案': 'Inbox suggestions', '実行': 'Apply', '取り消し': 'Undo', '確認': 'Check', '削除の反映の再試行': 'Retry sending deletions',
     '常駐の同期の再開': 'Restart background sync',
   }[m[1]]}: ${m[2]}`],
+  [/^([^\s。]+) が応答しないため、([^\s。]+) で代わりに処理しました$/, (m) => `${m[1]} did not respond, so ${m[2]} was used instead`],
+  [/^読めない: (.+)$/, (m) => `could not be read: ${m[1]}`],
+  [/^中の XML が大きすぎる: (.+)$/, (m) => `the XML inside is too large: ${m[1]}`],
+  [/^(.*)（書類の日付の年・月のフォルダに置き換えた）$/s, (m) => `${m[1]} (replaced with the folder for the document's year or month)`],
+  [/^(.*)（書類の日付の年・月のフォルダを新しく作る）$/s, (m) => `${m[1]} (a new folder for the document's year or month)`],
   [/^(.+) はビルドや実行で作り直せる$/, (m) => `${m[1]} can be rebuilt`],
   [/^状態を確かめられない（(.+)）$/, (m) => `could not be checked (${m[1]})`],
   [/^移動先を確かめられない（(.+)）$/, (m) => `the destination could not be checked (${m[1]})`],

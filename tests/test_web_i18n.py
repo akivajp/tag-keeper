@@ -68,6 +68,8 @@ const out = {
   regen: translateString('node_modules はビルドや実行で作り直せる'),
   prefixed: translateString('見つからない: a/b.pdf'),
   untouched: translateString('利用者のフォルダ名'),
+  note: translateString('画像が大きすぎる。gemma4:31b-cloud が応答しないため、gemma4:12b で代わりに処理しました'),
+  dated: translateString('Matches the invoices（書類の日付の年・月のフォルダに置き換えた）'),
 };
 i18n.lang = 'ja';
 out.ja = t('{n} 件を選択中', { n: 3 });
@@ -90,6 +92,8 @@ def test_translation_in_node(tmp_path: Path) -> None:
     assert out["title"] == "Apply: 20261008-onedrive"
     assert out["reason"] == "OneDrive client for Linux conflict copy. same content as the original"
     assert out["regen"] == "node_modules can be rebuilt"
+    assert out["note"] == "the image is too large. gemma4:31b-cloud did not respond, so gemma4:12b was used instead"
+    assert out["dated"] == "Matches the invoices (replaced with the folder for the document's year or month)"
     assert out["prefixed"] == "Not found: a/b.pdf"
     assert out["untouched"] == "利用者のフォルダ名"  # 辞書に無い文は日本語のまま
     assert out["jaString"] == "プランの作成: demo"  # 日本語の画面では、サーバーからの文も訳さない

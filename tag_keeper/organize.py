@@ -755,7 +755,20 @@ NAMING_PROMPT = """あなたはファイルの整理を手伝います。次の�
 - 足りなければ「名前空間:値」の形で新しいタグを提案してよい。名前空間と言語は、既存のタグに合わせる（既存のタグが無ければ書類の言語で。例: type:invoice、種別:請求書）。合わせて5つまで。{avoid}
 
 # 答え方（JSON）
-{{"date": "YYYYMMDD または null", "date_source": "content / file_date / none", "title": "題名", "new_name": "拡張子なしの新しい名前", "summary": "一文の要約", "doc_type": "書類の種類（請求書・領収書・契約書・写真・スクリーンショットなど）", "destinations": [{{"index": 候補の番号, "reason": "理由"}}], "tags": ["名前空間:値"]}}"""
+{{"date": "YYYYMMDD または null", "date_source": "content / file_date / none", "title": "題名", "new_name": "拡張子なしの新しい名前", "summary": "一文の要約", "doc_type": "書類の種類（請求書・領収書・契約書・写真・スクリーンショットなど）", "destinations": [{{"index": 候補の番号, "reason": "{reason}"}}], "tags": ["名前空間:値"]}}"""
+
+# かなと漢字。どちらも無ければ、日本語の書類ではないとみなす（漢字だけの短い日本語の書類があるので、漢字も見る）
+_JAPANESE = re.compile(r"[\u3041-\u30ff\u3400-\u9fff]")
+
+
+def _not_japanese(text: str, *others: str) -> bool:
+    """日本語でない書類か。本文があれば本文で、無ければ（画像など）名前や読み取った内容で判断する。
+
+    指示文が日本語なので、小さいモデルは英語の書類にも日本語で答えることがある。日本語でない書類のときだけ、指示文で念を押す。
+    """
+    texts = (text,) if text.strip() else others
+    return not any(_JAPANESE.search(t) for t in texts)
+
 
 # ファイル名に使わない文字: 区切り・Windows で使えない記号・制御文字（DEL を含む）・文字の向きを変える制御文字
 _BAD_CHARS = re.compile(r'[\\/:*?"<>|\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]')
@@ -878,11 +891,13 @@ def suggest_file(
     vision = image_model(config) if ex.image is not None and len(ex.text) < 30 else None
     use_image = vision is not None
     if ex.image is not None and len(ex.text) < 30 and not use_image:
-        sug.note = (sug.note + " " if sug.note else "") + "画像を読めるモデルが無いため、名前と場所から判断した"
+        sug.note = (sug.note + "。" if sug.note else "") + "画像を読めるモデルが無いため、名前と場所から判断した"
     if use_image:
         body = "- 内容: 添付の画像"
     elif ex.text.strip():
         body = "- 内容（抜粋）:\n" + ex.text[: config.max_chars]
+        if _not_japanese(ex.text):
+            body += "\n\nこの書類は日本語ではない。title・doc_type・summary・keywords も、日本語ではなく書類の言語で書く。"
     else:
         body = "- 内容: 読めない（名前と場所から判断する）"
     # 1回目: 内容を理解させる（題名・種類・相手・キーワード）。本文そのものより、これで移動先や過去の例を
@@ -925,6 +940,7 @@ def suggest_file(
         examples="\n".join(sug.examples) or "（なし）",
         candidates=_format_candidates(cands),
         tags=", ".join(ctx.existing_tags) or "（まだ無い）",
+        reason="理由（日本語ではなく、書類の言語で書く）" if _not_japanese(ex.text, item.relpath, *words) else "理由",
         avoid=f"\n- 利用者が却下したタグは使わない: {', '.join(avoid)}" if avoid else "",
     )
     # 2回目: 名前・移動先・タグ。画像はもう一度見せる（名前の精度が上がる）
@@ -1064,7 +1080,7 @@ def suggest_one(
     except OllamaError as e:
         return Suggestion(item.relpath, sha, config.model, error=str(e))
     if note:
-        sug.note = (sug.note + " " if sug.note else "") + note
+        sug.note = (sug.note + "。" if sug.note else "") + note
     save(conn, sug)
     return sug
 

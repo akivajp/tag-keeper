@@ -25,6 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A quarantine folder inside a root is not scanned any more; its items were suggested for
   cleanup again, which broke undo of the first plan.
 - Searching under a folder finds it whichever Unicode form (NFC or NFD) its name has.
+- The inbox list shows the suggested name as soon as it is ready instead of "…" until the page is
+  opened again, and the notes on a suggestion are translated on the English screen.
+- The summary and the reasons in a suggestion are written in the language of the document with
+  small local models too; for English documents they were often in Japanese.
 - With `cloud-sync`, the number of deletions reflected to the cloud was recorded as 0 when rclone
   keeps deleted files in a backup folder (`--backup-dir`).
 - `import` reads back an export with U+2028 and similar characters in names, and the CLI

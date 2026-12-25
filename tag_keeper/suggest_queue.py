@@ -45,6 +45,7 @@ class Request:
     state: str = "queued"  # queued / running / done / error
     error: str = ""
     sha256: str = ""  # 提案を作ったときの、ファイルの内容ハッシュ
+    new_name: str = ""  # できた提案の名前（一覧に出す）
     updated: float = field(default_factory=time.time)
 
     def to_dict(self, position: int | None = None) -> dict[str, Any]:
@@ -57,6 +58,7 @@ class Request:
             "error": self.error,
             "prefetch": self.prefetch,
             "position": position,
+            "new_name": self.new_name,
         }
 
 
@@ -162,6 +164,7 @@ class SuggestQueue:
                     req.state = "error" if sug.error else "done"
                     req.error = sug.error
                     req.sha256 = sug.sha256
+                    req.new_name = sug.new_name
                     req.updated = time.time()
             except Exception as e:  # noqa: BLE001 - 裏のスレッドを止めないため、すべて受け止めて画面に見せる
                 log.exception("提案を作れませんでした: %s", req.path)

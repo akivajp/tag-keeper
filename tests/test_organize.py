@@ -102,6 +102,33 @@ def fake_ollama(monkeypatch: pytest.MonkeyPatch, calls: list[str]) -> None:
     monkeypatch.setattr(organize, "check_ollama", lambda config: None)
 
 
+def test_not_japanese() -> None:
+    assert organize._not_japanese("Invoice no. 12", "受信箱/a.pdf", "請求書")  # 本文があれば、本文だけで決める
+    assert not organize._not_japanese("請求書 12,000", "Inbox/a.pdf")  # 漢字だけの短い書類は、日本語かもしれない
+    assert organize._not_japanese("", "Inbox/IMG_1.png", "A mountain")
+    assert not organize._not_japanese(" ", "Inbox/IMG_1.png", "山の写真")
+
+
+def test_prompts_ask_for_the_language_of_the_document(
+    conn: sqlite3.Connection, root_id: int, tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tree / "99_Inbox" / "invoice.txt").write_text("Invoice no. 12 from Northwind", encoding="utf-8")
+    scan_root(conn, root_id, tree, SAFETY)
+    calls: list[str] = []
+
+    def generate(config: OrganizeConfig, prompt: str, image: bytes | None = None, **_: Any) -> dict[str, Any]:
+        calls.append(prompt)
+        return {"title": "x", "new_name": "x", "destinations": [], "tags": []}
+
+    monkeypatch.setattr(organize, "ollama_generate", generate)
+    monkeypatch.setattr(organize, "check_ollama", lambda config: None)
+    organize.run_suggestions(conn, root_id, tree, OrganizeConfig(), [], only=["99_Inbox/invoice.txt"])
+    assert len(calls) == 2 and all("日本語ではなく" in c for c in calls)
+    calls.clear()
+    organize.run_suggestions(conn, root_id, tree, OrganizeConfig(), [], only=["99_Inbox/未整理のドキュメント/解約精算書.txt"])
+    assert len(calls) == 2 and not any("日本語ではなく" in c for c in calls)  # 日本語の書類の指示文は変えない
+
+
 def test_run_suggestions_and_cache(conn: sqlite3.Connection, root_id: int, tree: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     scan_root(conn, root_id, tree, SAFETY)
     calls: list[str] = []
