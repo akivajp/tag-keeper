@@ -35,7 +35,7 @@ classifiers = [
 # スナップショットからの版の履歴に btrfs-timeline（同じ作者の、実行時の依存が無いライブラリ）を使う。
 # それ以外は標準ライブラリだけで動かす
 dependencies = [
-    "bottle>=0.12",
+    "bottle>=0.12.25",
     "btrfs-timeline>=0.8.4",
     "rich>=13",
 ]
