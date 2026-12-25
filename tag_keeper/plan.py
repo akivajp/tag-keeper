@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import os
@@ -484,6 +485,24 @@ def read_journal(journal: Path) -> Iterator[dict[str, Any]]:
                 yield rec
 
 
+def _append_moved(journal: Path, record: dict[str, Any], src: Path, dst: Path) -> None:
+    """src を dst へ動かしたことを実行記録に残す。書けなければ（ディスクが一杯など）、元の場所へ戻して PlanError を投げる。
+
+    取り消しは実行記録だけを頼りに行うので、記録の無いまま動かしておくと、戻せなくなる。
+    """
+    try:
+        _append(journal, record)
+    except OSError as e:
+        state = "動かしたものは元の場所に戻しました"
+        try:
+            if os.path.lexists(src):
+                raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST))
+            os.rename(dst, src)
+        except OSError as e2:
+            state = f"元の場所にも戻せませんでした（{e2.strerror}）。今の場所: {dst}"
+        raise PlanError(f"実行記録を書けないので止めました（{e.strerror}）: {record['path']}。{state}") from e
+
+
 # --- 進捗の通知 ---
 
 
@@ -796,7 +815,7 @@ def _move_one(
         log.warning("飛ばしました: %s（%s）", op.path, outcome.detail)
         _append(journal, {"event": "skip", "path": op.path, "detail": outcome.detail})
         return outcome
-    _append(
+    _append_moved(
         journal,
         {
             "event": "move",
@@ -809,6 +828,8 @@ def _move_one(
             "dst": str(dst),
             "inode": op.inode,
         },
+        src,
+        dst,
     )
     _relocate_in_catalog(conn, root_id, op.path, op.dest, op.is_dir, "plan")
     if tags is not None:
@@ -871,7 +892,7 @@ def _quarantine_one(
         _append(journal, {"event": "skip", "path": op.path, "detail": outcome.detail})
         return outcome
     # 動かした直後に実行記録を書く。この後のタグの切り離しやカタログの更新が失敗しても、取り消しで元に戻せる
-    _append(
+    _append_moved(
         journal,
         {
             "event": "quarantine",
@@ -883,6 +904,8 @@ def _quarantine_one(
             "dst": str(dst),
             "gone_at": gone_at,
         },
+        src,
+        dst,
     )
     detached: dict[str, Any] = {}
     try:

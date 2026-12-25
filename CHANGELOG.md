@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A plan no longer stops half-way (and creating one no longer fails) when a folder on the way has
   become a file or cannot be read; that item is skipped with the reason.
+- If the journal cannot be written (disk full), the item just moved is put back and the run stops,
+  instead of leaving a moved or quarantined file that undo does not know about.
 
 ## [0.28.0] - 2026-12-23
 

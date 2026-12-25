@@ -723,3 +723,27 @@ def test_plan_and_apply_go_on_past_an_unreadable_folder(conn: sqlite3.Connection
         (root / "a").chmod(0o755)
     assert [o.path for o in result.done] == ["b/y.tmp"]
     assert [o.path for o in result.skipped] == ["a/x.tmp"]
+
+
+@pytest.mark.parametrize("kind", ["move", "quarantine"])
+def test_nothing_is_moved_when_the_journal_cannot_be_written(
+    conn: sqlite3.Connection, root_id: int, root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    write(root / "a.txt", "precious")
+    write(root / "keep.txt")
+    scan_root(conn, root_id, root, SAFETY)
+    op = _move_op(root, "a.txt", "sub/b.txt") if kind == "move" else _delete_op(root, "a.txt")
+    real = plan_module.append_jsonl
+
+    def full_disk(path: Path, records) -> None:
+        records = list(records)
+        if records[0]["event"] == kind:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        real(path, records)
+
+    monkeypatch.setattr(plan_module, "append_jsonl", full_disk)
+    with pytest.raises(PlanError, match="No space left"):
+        run_apply(conn, Plan("p1", "test", root, "", [op]), tmp_path)
+    # 記録の無い移動は取り消せないので、元の場所に戻っている
+    assert (root / "a.txt").read_text(encoding="utf-8") == "precious"
+    assert "a.txt" in live_paths(conn, root_id)
