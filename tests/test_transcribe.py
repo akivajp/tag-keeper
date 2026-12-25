@@ -143,3 +143,21 @@ def test_length_is_read_without_decoding(tmp_path: Path) -> None:
     subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=3", str(wav)], check=True)
     assert transcribe.media_duration(str(wav)) == pytest.approx(3.0, abs=0.2)
     assert transcribe.media_duration(str(write(tmp_path / "broken.mp3", b"not audio"))) is None
+
+
+def test_results_are_read_line_by_line_while_they_are_written(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """U+2028 などを含む結果や、書きかけの行があっても、結果を読み違えて止まらない。"""
+    script = write(tmp_path / "slow_child.py", r"""
+import json, sys, time
+job, out = json.load(open(sys.argv[1], encoding="utf-8")), sys.argv[2]
+with open(out, "a", encoding="utf-8") as f:
+    for p in job["paths"]:
+        line = json.dumps({"path": p, "language": "ja", "duration": 1.0, "text": "前\u2028後"}, ensure_ascii=False) + "\n"
+        f.write(line[:20]); f.flush()
+        time.sleep(2.5)  # 親が読みに来る間隔（2秒）より長く、書きかけのままにする
+        f.write(line[20:]); f.flush()
+""")
+    monkeypatch.setattr(transcribe, "child_command", lambda: [sys.executable, str(script)])
+    path = write(tmp_path / "a.mp3", b"1")
+    [r] = transcribe.run_batch([path], transcribe.Options(device="cpu"))
+    assert (r.text, r.error) == ("前\u2028後", "")

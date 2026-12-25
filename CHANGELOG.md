@@ -51,6 +51,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its tags along; they used to stay on the old path and did not come back with undo.
 - One corrupt Office file (damaged compressed data, such as a half-synced file) no longer stops text
   extraction for every file after it; it is recorded as unreadable, like other broken files.
+- Transcribing a batch no longer fails when a transcript or a file name contains U+2028 (or a
+  similar character), or when a result is read while it is still being written.
 
 ## [0.28.0] - 2026-12-23
 

@@ -247,7 +247,9 @@ def run_batch(paths: list[Path], opts: Options, *, on_result: Callable[[Result],
                     except subprocess.TimeoutExpired:
                         done = False
                     if out_file.exists():
-                        lines = out_file.read_text(encoding="utf-8").splitlines()
+                        # 改行だけで区切る（splitlines は、書き起こしやファイル名の中の U+2028 などでも切ってしまう）。
+                        # 最後の要素は、改行まで書き終わっていない行か空なので、次に回す
+                        lines = out_file.read_bytes().split(b"\n")[:-1]
                         for line in lines[seen:]:
                             d = json.loads(line)
                             started = True
