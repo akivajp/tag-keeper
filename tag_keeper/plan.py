@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import errno
 import json
 import logging
@@ -20,6 +21,7 @@ import os
 import re
 import sqlite3
 import subprocess
+import sys
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -477,6 +479,46 @@ class Snapper:
         )
 
 
+# --- 改名 ---
+
+_AT_FDCWD = -100
+_RENAME_NOREPLACE = 1
+
+
+def _load_renameat2() -> Callable[..., int] | None:
+    """改名先に何かあれば失敗する改名（Linux の renameat2）を用意する。使えない環境では None。"""
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        fn = ctypes.CDLL(None, use_errno=True).renameat2
+    except (OSError, AttributeError):
+        return None
+    fn.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+    fn.restype = ctypes.c_int
+    return fn
+
+
+_renameat2 = _load_renameat2()
+
+
+def rename_noreplace(src: Path, dst: Path) -> None:
+    """src を dst へ改名する。dst に何かあれば、上書きせずに FileExistsError を投げる。
+
+    os.rename は、同じ名前のファイル（空のフォルダも）を黙って置き換える。移動先が空いているのを確かめた直後に
+    別のプロセスがファイルを作ると失われるので、確認と改名をカーネルに一度に行わせる。
+    対応していないファイルシステム（一部の FUSE など）では、直前にもう一度確かめてから改名する。
+    """
+    if _renameat2 is not None:
+        if _renameat2(_AT_FDCWD, os.fsencode(src), _AT_FDCWD, os.fsencode(dst), _RENAME_NOREPLACE) == 0:
+            return
+        err = ctypes.get_errno()
+        if err not in (errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP):
+            raise OSError(err, os.strerror(err), str(src), None, str(dst))
+    if os.path.lexists(dst):
+        raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(src), None, str(dst))
+    os.rename(src, dst)
+
+
 # --- 実行記録 ---
 
 
@@ -518,9 +560,7 @@ def _append_moved(journal: Path, record: dict[str, Any], src: Path, dst: Path) -
     except OSError as e:
         state = "動かしたものは元の場所に戻しました"
         try:
-            if os.path.lexists(src):
-                raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST))
-            os.rename(dst, src)
+            rename_noreplace(dst, src)
         except OSError as e2:
             state = f"元の場所にも戻せませんでした（{e2.strerror}）。今の場所: {dst}"
         raise PlanError(f"実行記録を書けないので止めました（{e.strerror}）: {record['path']}。{state}") from e
@@ -831,7 +871,7 @@ def _move_one(
     if problem is None:
         try:
             dst.parent.mkdir(parents=True, exist_ok=True)
-            os.rename(src, dst)
+            rename_noreplace(src, dst)
         except OSError as e:
             outcome.done, outcome.detail = False, f"移動できなかった（{e.strerror}）"
     if not outcome.done:
@@ -906,7 +946,7 @@ def _quarantine_one(
     if problem is None:
         try:
             dst.parent.mkdir(parents=True, exist_ok=True)
-            os.rename(src, dst)
+            rename_noreplace(src, dst)
         except OSError as e:
             outcome.done = False
             outcome.detail = f"移動できなかった（{e.strerror}）"
@@ -1135,7 +1175,7 @@ def undo_plan(
         else:
             try:
                 it.src.parent.mkdir(parents=True, exist_ok=True)
-                os.rename(it.dst, it.src)
+                rename_noreplace(it.dst, it.src)
             except OSError as e:
                 outcome.done, outcome.detail = False, f"移動できなかった（{e.strerror}）"
         if outcome.done and it.kind == ACTION_MOVE:

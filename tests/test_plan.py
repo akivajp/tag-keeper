@@ -818,3 +818,54 @@ def test_failed_plan_rewrite_keeps_the_old_plan(root: Path, tmp_path: Path, monk
     monkeypatch.undo()
     assert path.read_text(encoding="utf-8") == before
     assert [p.name for p in path.parent.iterdir()] == ["p1.toml"]
+
+
+@pytest.mark.parametrize("native", [True, False])
+def test_rename_never_replaces_an_existing_file(root: Path, monkeypatch: pytest.MonkeyPatch, native: bool) -> None:
+    if not native:
+        monkeypatch.setattr(plan_module, "_renameat2", None)
+    src, dst = write(root / "a.txt", "mine"), write(root / "b.txt", "theirs")
+    with pytest.raises(FileExistsError):
+        plan_module.rename_noreplace(src, dst)
+    assert (src.read_text(encoding="utf-8"), dst.read_text(encoding="utf-8")) == ("mine", "theirs")
+    # 空のフォルダも置き換えない
+    (root / "d1").mkdir()
+    (root / "d2").mkdir()
+    with pytest.raises(FileExistsError):
+        plan_module.rename_noreplace(root / "d1", root / "d2")
+    plan_module.rename_noreplace(src, root / "c.txt")
+    assert (root / "c.txt").read_text(encoding="utf-8") == "mine" and not src.exists()
+    with pytest.raises(FileNotFoundError):
+        plan_module.rename_noreplace(src, root / "e.txt")
+
+
+@pytest.mark.skipif(plan_module._renameat2 is None, reason="renameat2 が無い環境では、確認と改名の間を無くせない")
+@pytest.mark.parametrize("kind", ["move", "quarantine", "undo"])
+def test_a_file_created_after_the_check_is_not_overwritten(
+    conn: sqlite3.Connection, root_id: int, root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    write(root / "a.txt", "mine")
+    write(root / "keep.txt")
+    scan_root(conn, root_id, root, SAFETY)
+    op = _delete_op(root, "a.txt") if kind == "quarantine" else _move_op(root, "a.txt", "b.txt")
+    plan = Plan("p1", "test", root, "", [op])
+    target = {"move": root / "b.txt", "quarantine": tmp_path / "quarantine" / "p1" / "a.txt", "undo": root / "a.txt"}[kind]
+    if kind == "undo":
+        run_apply(conn, plan, tmp_path)
+    # 移動先のフォルダを用意するところ（確認の後、改名の前）で、別のプロセスが同じ名前のファイルを作る
+    real = Path.mkdir
+
+    def racing_mkdir(self: Path, *args, **kwargs) -> None:
+        real(self, *args, **kwargs)
+        if self == target.parent:
+            target.write_text("theirs", encoding="utf-8")
+
+    monkeypatch.setattr(Path, "mkdir", racing_mkdir)
+    if kind == "undo":
+        result = undo_plan(conn, "p1", journal_dir=tmp_path / "journal", snapshot=None)
+    else:
+        result = run_apply(conn, plan, tmp_path)
+    assert not result.done
+    assert target.read_text(encoding="utf-8") == "theirs"
+    source = root / ("b.txt" if kind == "undo" else "a.txt")
+    assert source.read_text(encoding="utf-8") == "mine"
