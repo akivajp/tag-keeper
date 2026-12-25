@@ -367,6 +367,13 @@ def load_plan(path: Path) -> Plan:
     return plan
 
 
+def _parent_inside(path: Path, base: Path) -> bool:
+    """path の置き場所の実体が base の中にあるか（最後の要素がシンボリックリンクでも、それ自体はたどらない）。"""
+    parent = Path(os.path.realpath(path.parent))
+    base_real = Path(os.path.realpath(base))
+    return parent == base_real or base_real in parent.parents
+
+
 def check_op(plan: Plan, op: PlanOp) -> str | None:
     """操作を今実行できるかを確かめる。できなければ理由を返す（F-PL-2）。"""
     try:
@@ -379,6 +386,9 @@ def check_op(plan: Plan, op: PlanOp) -> str | None:
         return "別のものに置き換わった"
     if (fp.files, fp.size, fp.mtime_ns) != (op.files, op.size, op.mtime_ns):
         return "プランの作成後に変更された"
+    if not _parent_inside(plan.root_path / op.path, plan.root_path):
+        # 途中のフォルダがルートの外へ移され、シンボリックリンクに置き換わっていると、外のファイルを動かしてしまう
+        return "ルートの外を指している"
     if op.category == rules.CAT_EMPTY_DIR and op.is_dir and not dir_is_empty(plan.root_path / op.path):
         return "空ではない（走査の対象外のものがある）"
     if op.requires:
@@ -949,6 +959,7 @@ class Restorable:
     kind: str = ACTION_QUARANTINE  # quarantine（隔離から戻す） / move（移動・改名を戻す）
     dest: str = ""  # 移動・改名の移動先（ルートからの相対パス）
     inode: int = 0  # 動かしたものの inode（古い記録には無い）
+    root_path: Path | None = None  # 実行したときのルートの絶対パス
     # 隔離のときに外したタグ（相対パス → [タグ, 出所] の一覧）と属性（相対パス → [名前, 値, 出所] の一覧）。戻したら付け直す
     tags: dict[str, list[list[str]]] = field(default_factory=dict)
     attrs: dict[str, list[list[Any]]] = field(default_factory=dict)
@@ -963,12 +974,14 @@ def pending_restores(journal: Path) -> list[Restorable]:
         raise PlanError(f"実行記録がありません: {journal}")
     root = ""
     quarantine = Path()
+    root_path: Path | None = None
     moved: dict[str, Restorable] = {}
     for rec in read_journal(journal):
         event = rec.get("event")
         if event == "apply":
             root = rec["root"]
             quarantine = Path(rec["quarantine"])
+            root_path = Path(rec["root_path"]) if rec.get("root_path") else None
         elif event == "quarantine":
             moved[rec["path"]] = Restorable(
                 root=root,
@@ -980,6 +993,7 @@ def pending_restores(journal: Path) -> list[Restorable]:
                 dst=Path(rec["dst"]),
                 gone_at=rec["gone_at"],
                 quarantine=quarantine,
+                root_path=root_path,
                 tags=rec.get("tags") or {},
                 attrs=rec.get("attrs") or {},
                 relations=rec.get("relations") or [],
@@ -1004,6 +1018,7 @@ def pending_restores(journal: Path) -> list[Restorable]:
                 dst=Path(rec["dst"]),
                 gone_at="",
                 quarantine=quarantine,
+                root_path=root_path,
                 kind=ACTION_MOVE,
                 dest=rec["dest"],
                 inode=int(rec.get("inode") or 0),
@@ -1074,7 +1089,7 @@ def undo_plan(
     戻したものは常駐の同期がそのままアップロードするので、同期クライアントとの連携は要らない。
 
     Raises:
-        PlanError: 実行記録が無い・戻すものが無い。
+        PlanError: 実行記録が無い・戻すものが無い・ルートが見えない。
         SnapshotError: 実行前のスナップショットを撮れなかった。何も動かしていない。
     """
     rep = reporter or Reporter()
@@ -1083,6 +1098,11 @@ def undo_plan(
     if not items:
         raise PlanError(f"元に戻すものがありません: {plan_id}")
     root_id = _root_id(conn, items[0].root)
+    # ルートが見えない（マウントが外れた・別の場所へ移した）まま戻すと、元のパスにフォルダを作り直して、
+    # そこへ置いてしまう。すべて隔離して空になったルートへは戻せるように、空かどうかは見ない
+    for base in dict.fromkeys(it.root_path for it in items if it.root_path is not None):
+        if not base.is_dir():
+            raise PlanError(f"ルートが見つかりません: {base}（移したのなら、元の場所に戻してから取り消してください）")
 
     result = RunResult(plan_id)
     rep.phase("実行前のスナップショット")
@@ -1095,6 +1115,8 @@ def undo_plan(
             outcome.done, outcome.detail = False, "移動先に見つからない" if it.kind == ACTION_MOVE else "隔離先に見つからない"
         elif os.path.lexists(it.src):
             outcome.done, outcome.detail = False, "元の場所に別のものがある"
+        elif it.root_path is not None and not _parent_inside(it.src, it.root_path):
+            outcome.done, outcome.detail = False, "元の場所がルートの外を指している"
         elif it.kind == ACTION_MOVE and (replaced := _replaced_at_dest(conn, root_id, it)) is not None:
             outcome.done, outcome.detail = False, replaced
         else:
@@ -1234,13 +1256,6 @@ def purgeable(journal: Path) -> list[Restorable]:
     return [r for r in pending_restores(journal) if r.kind == ACTION_QUARANTINE]
 
 
-def _inside(path: Path, base: Path) -> bool:
-    """path の実体（最後の要素はたどらない）が base の中にあるか。"""
-    parent = Path(os.path.realpath(path.parent))
-    base_real = Path(os.path.realpath(base))
-    return parent == base_real or base_real in parent.parents
-
-
 def _delete_tree(path: Path, on_bytes: Callable[[int], None]) -> tuple[int, int]:
     """ファイルかフォルダを消す。シンボリックリンクはたどらず、リンクそのものを消す。消したファイルの数と容量を返す。"""
     if path.is_symlink() or not path.is_dir():
@@ -1294,7 +1309,7 @@ def purge_quarantine(
     if quarantine.name != plan_id:
         raise PlanError(f"実行記録の隔離先がプランと合いません: {quarantine}")
     for it in items:
-        if not _inside(it.dst, quarantine):
+        if not _parent_inside(it.dst, quarantine):
             raise PlanError(f"隔離先の外を指しているので消しません: {it.dst}")
 
     result = PurgeResult(plan_id)

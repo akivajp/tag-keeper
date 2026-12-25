@@ -170,6 +170,7 @@ $ tag-keeper purge <plan-id> --yes          # or: delete the quarantined items f
 - Every move is appended to a journal (`~/.local/share/tag-keeper/journal/<plan-id>.jsonl`).
   **undo** reads the journal and moves items back; it never overwrites something that has
   appeared at the original path since, and it skips an item that has been moved on elsewhere.
+  If the root itself is missing (unmounted or moved), nothing is touched.
 - The catalog is updated as items move, so the next scan does not mistake a large
   quarantine for a mass disappearance.
 - Items leave the cloud when the sync client notices they are gone, but they stay on this

@@ -373,6 +373,7 @@ const I18N_EN = {
   '別のものに置き換わった': 'replaced by something else', 'プランの作成後に変更された': 'changed since the plan was made',
   '移動先に同じ名前のものがある': 'the destination already exists', '隔離先に同じ名前のものがある': 'already exists in quarantine',
   '移動先がルートの外を指している': 'the destination points outside the root',
+  'ルートの外を指している': 'points outside the root', '元の場所がルートの外を指している': 'the original path points outside the root',
   '移動先に大文字・小文字だけが違う名前のものがある': 'the destination has a name that differs only in case',
   '空ではない（走査の対象外のものがある）': 'not empty (it holds items the scan skips)',
   '探す条件を入れてください': 'Enter something to search for', '種類が不正です': 'Unknown kind',

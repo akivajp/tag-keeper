@@ -747,3 +747,55 @@ def test_nothing_is_moved_when_the_journal_cannot_be_written(
     # 記録の無い移動は取り消せないので、元の場所に戻っている
     assert (root / "a.txt").read_text(encoding="utf-8") == "precious"
     assert "a.txt" in live_paths(conn, root_id)
+
+
+def test_undo_refuses_when_the_root_is_no_longer_there(conn: sqlite3.Connection, root_id: int, root: Path, tmp_path: Path) -> None:
+    write(root / "a.txt", "precious")
+    write(root / "keep.txt")
+    scan_root(conn, root_id, root, SAFETY)
+    run_apply(conn, Plan("p1", "test", root, "", [_delete_op(root, "a.txt")]), tmp_path)
+    # ルートごと別の場所へ移した（または、マウントが外れた）
+    root.rename(tmp_path / "moved-root")
+    with pytest.raises(PlanError, match="ルートが見つかりません"):
+        undo_plan(conn, "p1", journal_dir=tmp_path / "journal", snapshot=None)
+    assert not root.exists()
+    assert (tmp_path / "quarantine" / "p1" / "a.txt").exists()
+    # 戻せば取り消せる
+    (tmp_path / "moved-root").rename(root)
+    assert len(undo_plan(conn, "p1", journal_dir=tmp_path / "journal", snapshot=None).done) == 1
+
+
+def test_undo_restores_even_when_everything_was_quarantined(conn: sqlite3.Connection, root_id: int, root: Path, tmp_path: Path) -> None:
+    write(root / "a.txt")
+    scan_root(conn, root_id, root, SAFETY)
+    run_apply(conn, Plan("p1", "test", root, "", [_delete_op(root, "a.txt")]), tmp_path)
+    assert not any(root.iterdir())
+    undo_plan(conn, "p1", journal_dir=tmp_path / "journal", snapshot=None)
+    assert (root / "a.txt").exists()
+
+
+def test_apply_does_not_reach_outside_the_root_through_a_symlink(conn: sqlite3.Connection, root_id: int, root: Path, tmp_path: Path) -> None:
+    write(root / "a" / "x.tmp")
+    write(root / "keep.txt")
+    scan_root(conn, root_id, root, SAFETY)
+    plan = Plan("p1", "test", root, "", [_delete_op(root, "a/x.tmp")])
+    # フォルダをルートの外へ移し、元の場所にシンボリックリンクを置いた（中のファイルの inode は変わらない）
+    (root / "a").rename(tmp_path / "outside")
+    (root / "a").symlink_to(tmp_path / "outside")
+    result = run_apply(conn, plan, tmp_path)
+    assert [o.detail for o in result.skipped] == ["ルートの外を指している"]
+    assert (tmp_path / "outside" / "x.tmp").exists()
+
+
+def test_undo_does_not_restore_outside_the_root_through_a_symlink(conn: sqlite3.Connection, root_id: int, root: Path, tmp_path: Path) -> None:
+    write(root / "a" / "x.tmp")
+    write(root / "keep.txt")
+    scan_root(conn, root_id, root, SAFETY)
+    run_apply(conn, Plan("p1", "test", root, "", [_delete_op(root, "a/x.tmp")]), tmp_path)
+    (tmp_path / "outside").mkdir()
+    (root / "a").rmdir()
+    (root / "a").symlink_to(tmp_path / "outside")
+    result = undo_plan(conn, "p1", journal_dir=tmp_path / "journal", snapshot=None)
+    assert [o.detail for o in result.skipped] == ["元の場所がルートの外を指している"]
+    assert not any((tmp_path / "outside").iterdir())
+    assert (tmp_path / "quarantine" / "p1" / "a" / "x.tmp").exists()

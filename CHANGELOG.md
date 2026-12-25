@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   become a file or cannot be read; that item is skipped with the reason.
 - If the journal cannot be written (disk full), the item just moved is put back and the run stops,
   instead of leaving a moved or quarantined file that undo does not know about.
+- **undo** stops when the root is missing (unmounted or moved) instead of recreating the old
+  path and putting the files there.
+- Applying and undoing a plan skip items whose folder has been replaced by a symlink that leads
+  outside the root.
 
 ## [0.28.0] - 2026-12-23
 
