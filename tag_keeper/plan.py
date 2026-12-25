@@ -309,7 +309,20 @@ def write_plan(plan: Plan, path: Path) -> None:
             )
     lines.append("]")
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    text = "\n".join(lines) + "\n"
+    if path.exists() and not path.is_file():
+        # /dev/stdout など。置き換えられないので、そのまま書く
+        path.write_text(text, encoding="utf-8")
+        return
+    # 別名で書いてから置き換える（書き直しの途中で失敗しても、前のプランを失わないように）。リンクは、その先を書き直す
+    target = Path(os.path.realpath(path))
+    tmp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, target)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def load_plan(path: Path) -> Plan:

@@ -799,3 +799,22 @@ def test_undo_does_not_restore_outside_the_root_through_a_symlink(conn: sqlite3.
     assert [o.detail for o in result.skipped] == ["元の場所がルートの外を指している"]
     assert not any((tmp_path / "outside").iterdir())
     assert (tmp_path / "quarantine" / "p1" / "a" / "x.tmp").exists()
+
+
+def test_failed_plan_rewrite_keeps_the_old_plan(root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    write(root / "a.tmp")
+    path = tmp_path / "plans" / "p1.toml"
+    write_plan(Plan("p1", "test", root, "", [_delete_op(root, "a.tmp")]), path)
+    before = path.read_text(encoding="utf-8")
+    real = Path.write_text
+
+    def full_disk(self: Path, data: str, *args, **kwargs) -> int:
+        real(self, data[:10], *args, **kwargs)
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(Path, "write_text", full_disk)
+    with pytest.raises(OSError):
+        set_skips(path, {"a.tmp"})
+    monkeypatch.undo()
+    assert path.read_text(encoding="utf-8") == before
+    assert [p.name for p in path.parent.iterdir()] == ["p1.toml"]
