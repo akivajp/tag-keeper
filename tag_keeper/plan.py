@@ -20,6 +20,7 @@ import logging
 import os
 import re
 import sqlite3
+import stat
 import subprocess
 import sys
 from collections.abc import Callable, Iterator, Sequence
@@ -823,6 +824,7 @@ def apply_plan(
 
     rep.phase("実行（隔離・移動）", total=len(ops))
     try:
+        _append_intents(journal, plan, ops, dest_root, gone_at)
         for op in ops:
             if op.action == ACTION_MOVE:
                 outcome = _move_one(conn, plan, op, root_id, journal, tags)
@@ -853,6 +855,36 @@ def apply_plan(
         },
     )
     return result
+
+
+def _append_intents(journal: Path, plan: Plan, ops: Sequence[PlanOp], dest_root: Path, gone_at: str) -> None:
+    """これから動かすものの一覧を、動かす前に実行記録へ書く。書けなければ、何も動かさずに PlanError を投げる。
+
+    改名してから1件ずつの記録を書くまでの間に電源が落ちると、動いたのに記録の無いものが残る。
+    この一覧があれば、取り消しのときに実体の場所を見て、動いたものを見分けられる（pending_restores）。
+    """
+    if not ops:
+        return
+    items = []
+    for op in ops:
+        moving = op.action == ACTION_MOVE
+        dst = plan.root_path / op.dest if moving else dest_root / op.path
+        item: dict[str, Any] = {
+            "event": "move" if moving else "quarantine",
+            "path": op.path,
+            "is_dir": op.is_dir,
+            "files": op.files,
+            "size": op.size,
+            "src": str(plan.root_path / op.path),
+            "dst": str(dst),
+            "inode": op.inode,
+        }
+        item |= {"dest": op.dest} if moving else {"gone_at": gone_at}
+        items.append(item)
+    try:
+        _append(journal, {"event": "intent", "ops": items})
+    except OSError as e:
+        raise PlanError(f"実行記録を書けないので止めました（{e.strerror}）。何も動かしていません") from e
 
 
 def _move_one(
@@ -894,18 +926,25 @@ def _move_one(
         src,
         dst,
     )
-    _relocate_in_catalog(conn, root_id, op.path, op.dest, op.is_dir, "plan")
+    _relocate_in_catalog(conn, root_id, op.path, op.dest, op.is_dir, "plan", op.inode)
     if tags is not None:
         tags.follow_moves(plan.root, [(op.path, op.dest)])
     return outcome
 
 
-def _relocate_in_catalog(conn: sqlite3.Connection, root_id: int, old: str, new: str, is_dir: bool, source: str) -> None:
+def _relocate_in_catalog(conn: sqlite3.Connection, root_id: int, old: str, new: str, is_dir: bool, source: str, inode: int) -> None:
     """ツール自身が動かしたものの行を、新しいパスへ確実に移す（F-PL-5）。移動の履歴も残す。"""
     now = utcnow()
     with conn:
-        # 移動先に残っている「存在中」の行は古い記録（移動先が空いていたことを確かめてから動かしている）
         where_new, args_new = _subtree_sql(new)
+        where, args = _subtree_sql(old)
+        find = "SELECT inode FROM entries WHERE root_id = ? AND gone_at IS NULL AND relpath = ?"
+        there = conn.execute(find, (root_id, new)).fetchone()
+        if there is not None and there["inode"] == inode and conn.execute(find, (root_id, old)).fetchone() is None:
+            # 動かした直後に別のプロセスの走査が終わっていて、行はもう新しいパスにある
+            # （下の処理に進むと、今あるものを消えたことにしてしまう）
+            return
+        # 移動先に残っている「存在中」の行は古い記録（移動先が空いていたことを確かめてから動かしている）
         conn.execute(
             f"UPDATE entries SET gone_at = ?, gone_by = 'plan' WHERE root_id = ? AND gone_at IS NULL AND {where_new}",
             (now, root_id, *args_new),
@@ -913,7 +952,6 @@ def _relocate_in_catalog(conn: sqlite3.Connection, root_id: int, old: str, new: 
         row = conn.execute(
             "SELECT id FROM entries WHERE root_id = ? AND gone_at IS NULL AND relpath = ?", (root_id, old)
         ).fetchone()
-        where, args = _subtree_sql(old)
         conn.execute(
             f"UPDATE entries SET relpath = ? || substr(relpath, ?) WHERE root_id = ? AND gone_at IS NULL AND {where}",
             (new, len(old) + 1, root_id, *args),
@@ -965,6 +1003,7 @@ def _quarantine_one(
             "size": op.size,
             "src": str(src),
             "dst": str(dst),
+            "inode": op.inode,
             "gone_at": gone_at,
         },
         src,
@@ -1021,37 +1060,85 @@ class Restorable:
     dirmeta: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
+def _restorable(rec: dict[str, Any], root: str, root_path: Path | None, quarantine: Path) -> Restorable:
+    """実行記録の1件（quarantine か move）から、元に戻すための情報を作る。"""
+    moving = rec["event"] == "move"
+    return Restorable(
+        root=root,
+        path=rec["path"],
+        is_dir=rec["is_dir"],
+        files=rec["files"],
+        size=rec["size"],
+        src=Path(rec["src"]),
+        dst=Path(rec["dst"]),
+        gone_at="" if moving else rec["gone_at"],
+        quarantine=quarantine,
+        root_path=root_path,
+        kind=ACTION_MOVE if moving else ACTION_QUARANTINE,
+        dest=rec["dest"] if moving else "",
+        inode=int(rec.get("inode") or 0),
+        tags=rec.get("tags") or {},
+        attrs=rec.get("attrs") or {},
+        relations=rec.get("relations") or [],
+        dirmeta=rec.get("dirmeta") or {},
+    )
+
+
+def _was_moved(it: Restorable) -> bool:
+    """結果の記録が無い操作について、実体の場所（inode）から、もう動かした後かを判断する。"""
+    try:
+        st = it.dst.lstat()
+    except OSError:
+        return False
+    if st.st_ino != it.inode or stat.S_ISDIR(st.st_mode) != it.is_dir:
+        return False
+    try:
+        # 元の場所にも同じもの（ハードリンク）があるなら、動かしたものとは言えない
+        return it.src.lstat().st_ino != it.inode
+    except OSError:
+        return True
+
+
 def pending_restores(journal: Path) -> list[Restorable]:
-    """実行記録から、まだ元に戻していない隔離の操作を、実行と逆の順で返す。"""
+    """実行記録から、まだ元に戻していない隔離の操作を、実行と逆の順で返す。
+
+    動かした直後の電源断などで結果を記録できなかった操作は、実体が移動先にあれば動かしたものとして含める。
+    """
     if not journal.exists():
         raise PlanError(f"実行記録がありません: {journal}")
     root = ""
     quarantine = Path()
     root_path: Path | None = None
     moved: dict[str, Restorable] = {}
+    # 動かす前に書いた一覧のうち、結果の記録がまだ無いもの（実行した順）
+    unresolved: dict[str, Restorable] = {}
+
+    def settle() -> None:
+        """途中で止まった実行の、結果の記録が無い操作を、実体の場所で判断する。"""
+        for path, it in unresolved.items():
+            # 親のフォルダごと動いたものは、その中身の操作としては動いていない
+            parts = path.split("/")
+            under_moved = any("/".join(parts[:i]) in moved for i in range(1, len(parts)))
+            if not under_moved and _was_moved(it):
+                moved[path] = it
+        unresolved.clear()
+
     for rec in read_journal(journal):
         event = rec.get("event")
         if event == "apply":
+            settle()
             root = rec["root"]
             quarantine = Path(rec["quarantine"])
             root_path = Path(rec["root_path"]) if rec.get("root_path") else None
-        elif event == "quarantine":
-            moved[rec["path"]] = Restorable(
-                root=root,
-                path=rec["path"],
-                is_dir=rec["is_dir"],
-                files=rec["files"],
-                size=rec["size"],
-                src=Path(rec["src"]),
-                dst=Path(rec["dst"]),
-                gone_at=rec["gone_at"],
-                quarantine=quarantine,
-                root_path=root_path,
-                tags=rec.get("tags") or {},
-                attrs=rec.get("attrs") or {},
-                relations=rec.get("relations") or [],
-                dirmeta=rec.get("dirmeta") or {},
-            )
+        elif event == "intent":
+            unresolved = {r["path"]: _restorable(r, root, root_path, quarantine) for r in rec["ops"]}
+        elif event in ("quarantine", "move"):
+            unresolved.pop(rec["path"], None)
+            moved[rec["path"]] = _restorable(rec, root, root_path, quarantine)
+        elif event == "skip":
+            unresolved.pop(rec["path"], None)
+        elif event == "finish":
+            unresolved.clear()
         elif event == "detached":
             # 隔離のときに外したタグ・属性・関係・型の控え（隔離の記録とは別に書く。古い記録では隔離の記録の中にある）
             it = moved.get(rec["path"])
@@ -1060,25 +1147,11 @@ def pending_restores(journal: Path) -> list[Restorable]:
                 it.attrs = rec.get("attrs") or it.attrs
                 it.relations = rec.get("relations") or it.relations
                 it.dirmeta = rec.get("dirmeta") or it.dirmeta
-        elif event == "move":
-            moved[rec["path"]] = Restorable(
-                root=root,
-                path=rec["path"],
-                is_dir=rec["is_dir"],
-                files=rec["files"],
-                size=rec["size"],
-                src=Path(rec["src"]),
-                dst=Path(rec["dst"]),
-                gone_at="",
-                quarantine=quarantine,
-                root_path=root_path,
-                kind=ACTION_MOVE,
-                dest=rec["dest"],
-                inode=int(rec.get("inode") or 0),
-            )
         elif event in ("restore", "purge"):
             # 戻したもの・隔離を空にして消したものは、もう取り消しの対象ではない
+            unresolved.pop(rec["path"], None)
             moved.pop(rec["path"], None)
+    settle()
     return list(reversed(moved.values()))
 
 
@@ -1127,6 +1200,17 @@ def _replaced_at_dest(conn: sqlite3.Connection, root_id: int, it: Restorable) ->
     return "移動先にあるのは、後から置かれた別のもの"
 
 
+def _already_back(it: Restorable) -> bool:
+    """動かしたものが、もう元の場所に戻っているか（移動先には無く、元の場所に同じ inode のものがある）。"""
+    if not it.inode or os.path.lexists(it.dst):
+        return False
+    try:
+        st = it.src.lstat()
+    except OSError:
+        return False
+    return st.st_ino == it.inode and stat.S_ISDIR(st.st_mode) == it.is_dir
+
+
 def undo_plan(
     conn: sqlite3.Connection,
     plan_id: str,
@@ -1164,7 +1248,12 @@ def undo_plan(
     rep.phase("元に戻す", total=len(items))
     for it in items:
         outcome = OpOutcome(it.path, it.is_dir, it.files, it.size, True)
-        if not os.path.lexists(it.dst):
+        # 前の取り消しが、戻した直後の電源断などで記録を残せずに止まった（または手作業で戻した）もの。
+        # 動かさずに、タグの付け直しなどの残りだけを行う
+        already = _already_back(it)
+        if already:
+            pass
+        elif not os.path.lexists(it.dst):
             outcome.done, outcome.detail = False, "移動先に見つからない" if it.kind == ACTION_MOVE else "隔離先に見つからない"
         elif os.path.lexists(it.src):
             outcome.done, outcome.detail = False, "元の場所に別のものがある"
@@ -1178,14 +1267,19 @@ def undo_plan(
                 rename_noreplace(it.dst, it.src)
             except OSError as e:
                 outcome.done, outcome.detail = False, f"移動できなかった（{e.strerror}）"
+        if outcome.done:
+            # 書けなければ動かす前の場所へ戻して止める（戻した記録が無いと、外したタグを付け直す機会も失う）
+            record = {"event": "restore", "path": it.path}
+            if already:
+                _append(journal, record)
+            else:
+                _append_moved(journal, record, it.dst, it.src)
         if outcome.done and it.kind == ACTION_MOVE:
-            _append(journal, {"event": "restore", "path": it.path})
-            _relocate_in_catalog(conn, root_id, it.dest, it.path, it.is_dir, "plan-undo")
+            _relocate_in_catalog(conn, root_id, it.dest, it.path, it.is_dir, "plan-undo", it.inode)
             if tags is not None:
                 tags.follow_moves(it.root, [(it.dest, it.path)])
         elif outcome.done:
             _remove_empty_parents(it.dst.parent, it.quarantine)
-            _append(journal, {"event": "restore", "path": it.path})
             if tags is not None and it.tags:
                 tags.attach(it.root, it.tags)
             if tags is not None and it.attrs:

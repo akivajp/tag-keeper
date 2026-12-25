@@ -32,6 +32,7 @@ from tag_keeper.plan import (
 from tag_keeper.hashing import hash_root
 from tag_keeper.report import build_report
 from tag_keeper.scan import scan_root
+from tag_keeper.tags import TagStore
 
 SAFETY = SafetyConfig(mass_missing_ratio=0.2, mass_missing_min=3)
 HYGIENE = HygieneConfig(device_names=[], app_data_min_files=10_000)
@@ -869,3 +870,126 @@ def test_a_file_created_after_the_check_is_not_overwritten(
     assert target.read_text(encoding="utf-8") == "theirs"
     source = root / ("b.txt" if kind == "undo" else "a.txt")
     assert source.read_text(encoding="utf-8") == "mine"
+
+
+class PowerCut(BaseException):
+    """電源断の代わり（後始末の処理にも捕まらない）。"""
+
+
+def _cut_power_before(monkeypatch: pytest.MonkeyPatch, event: str) -> None:
+    """実行記録に event を書こうとしたところで、何も書けずに止まるようにする。"""
+    real = plan_module.append_jsonl
+
+    def append(path: Path, records) -> None:
+        records = list(records)
+        if records[0].get("event") == event:
+            raise PowerCut
+        real(path, records)
+
+    monkeypatch.setattr(plan_module, "append_jsonl", append)
+
+
+@pytest.mark.parametrize("rescan", [False, True])
+@pytest.mark.parametrize("kind", ["move", "quarantine"])
+def test_undo_finds_what_moved_just_before_a_power_cut(
+    conn: sqlite3.Connection, root_id: int, root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, rescan: bool
+) -> None:
+    write(root / "a.txt", "precious")
+    write(root / "b.txt", "not yet")
+    write(root / "keep.txt")
+    scan_root(conn, root_id, root, SAFETY)
+    tags = TagStore(tmp_path / "tags")
+    tags.add("test", ["a.txt"], "大事")
+    op = (lambda p: _move_op(root, p, f"sub/{p}")) if kind == "move" else (lambda p: _delete_op(root, p))
+    plan = Plan("p1", "test", root, "", [op("a.txt"), op("b.txt")])
+    dirs = {"quarantine_dir": tmp_path / "quarantine", "journal_dir": tmp_path / "journal", "snapshot": None, "tags": tags}
+    _cut_power_before(monkeypatch, kind)
+    with pytest.raises(PowerCut):
+        apply_plan(conn, plan, **dirs)
+    monkeypatch.undo()
+    assert not (root / "a.txt").exists() and (root / "b.txt").exists()
+    if rescan:
+        res = scan_root(conn, root_id, root, SAFETY)
+        tags.follow_moves("test", res.moves)
+    # 動いたものだけが、取り消しの対象になる
+    journal = journal_path(tmp_path / "journal", "p1")
+    assert plan_module.plan_state(journal)[:2] == ("interrupted", 1)
+    result = undo_plan(conn, "p1", journal_dir=tmp_path / "journal", snapshot=None, tags=tags)
+    assert [(o.path, o.done) for o in result.outcomes] == [("a.txt", True)]
+    assert (root / "a.txt").read_text(encoding="utf-8") == "precious"
+    assert [t["tag"] for t in tags.tags_of("test", "a.txt")["direct"]] == ["大事"]
+    scan_root(conn, root_id, root, SAFETY)
+    assert live_paths(conn, root_id) == {"a.txt", "b.txt", "keep.txt"}
+    assert plan_module.pending_restores(journal) == []
+
+
+def test_interrupted_run_does_not_claim_items_inside_a_moved_folder(
+    conn: sqlite3.Connection, root_id: int, root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write(root / "d" / "x.txt")
+    write(root / "keep.txt")
+    scan_root(conn, root_id, root, SAFETY)
+    plan = Plan("p1", "test", root, "", [_delete_op(root, "d"), _delete_op(root, "d/x.txt")])
+    _cut_power_before(monkeypatch, "skip")
+    with pytest.raises(PowerCut):
+        run_apply(conn, plan, tmp_path)
+    monkeypatch.undo()
+    # d/x.txt は d ごと移ったので、隔離先の同じ場所に見える。別々に戻そうとすると d を戻せなくなる
+    result = undo_plan(conn, "p1", journal_dir=tmp_path / "journal", snapshot=None)
+    assert [(o.path, o.done) for o in result.outcomes] == [("d", True)]
+    assert (root / "d" / "x.txt").exists()
+
+
+def test_nothing_moves_when_the_list_of_operations_cannot_be_written(
+    conn: sqlite3.Connection, root_id: int, root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write(root / "a.txt")
+    write(root / "keep.txt")
+    scan_root(conn, root_id, root, SAFETY)
+    real = plan_module.append_jsonl
+
+    def full_disk(path: Path, records) -> None:
+        records = list(records)
+        if records[0]["event"] == "intent":
+            raise OSError(errno.ENOSPC, "No space left on device")
+        real(path, records)
+
+    monkeypatch.setattr(plan_module, "append_jsonl", full_disk)
+    with pytest.raises(PlanError, match="何も動かしていません"):
+        run_apply(conn, Plan("p1", "test", root, "", [_delete_op(root, "a.txt")]), tmp_path)
+    assert (root / "a.txt").exists()
+
+
+@pytest.mark.parametrize("failure", ["power", "disk"])
+@pytest.mark.parametrize("kind", ["move", "quarantine"])
+def test_undo_that_stopped_before_its_record_can_be_finished(
+    conn: sqlite3.Connection, root_id: int, root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, failure: str
+) -> None:
+    write(root / "a.txt", "precious")
+    write(root / "keep.txt")
+    scan_root(conn, root_id, root, SAFETY)
+    tags = TagStore(tmp_path / "tags")
+    tags.add("test", ["a.txt"], "大事")
+    op = _move_op(root, "a.txt", "sub/b.txt") if kind == "move" else _delete_op(root, "a.txt")
+    apply_plan(
+        conn, Plan("p1", "test", root, "", [op]),
+        quarantine_dir=tmp_path / "quarantine", journal_dir=tmp_path / "journal", snapshot=None, tags=tags,
+    )
+    real = plan_module.append_jsonl
+
+    def append(path: Path, records) -> None:
+        records = list(records)
+        if records[0].get("event") == "restore":
+            raise PowerCut if failure == "power" else OSError(errno.ENOSPC, "No space left on device")
+        real(path, records)
+
+    monkeypatch.setattr(plan_module, "append_jsonl", append)
+    with pytest.raises(PowerCut if failure == "power" else PlanError):
+        undo_plan(conn, "p1", journal_dir=tmp_path / "journal", snapshot=None, tags=tags)
+    monkeypatch.undo()
+    # もう一度取り消すと、残り（タグの付け直しなど）まで終わる
+    result = undo_plan(conn, "p1", journal_dir=tmp_path / "journal", snapshot=None, tags=tags)
+    assert len(result.done) == 1
+    assert (root / "a.txt").read_text(encoding="utf-8") == "precious"
+    assert [t["tag"] for t in tags.tags_of("test", "a.txt")["direct"]] == ["大事"]
+    assert live_paths(conn, root_id) == {"a.txt", "keep.txt"}

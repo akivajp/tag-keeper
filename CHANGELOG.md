@@ -30,6 +30,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Moving, quarantining and undoing never replace a file that another program creates at the
   destination between the check and the rename (Linux; elsewhere the check is repeated just
   before the rename).
+- **undo** also finds an item that was moved or quarantined just before a crash or power cut,
+  before its result could be recorded, and an undo that stopped half-way can be run again to
+  finish (including putting the tags back).
 
 ## [0.28.0] - 2026-12-23
 
