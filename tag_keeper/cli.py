@@ -68,6 +68,7 @@ from tag_keeper.dirtypes import scan_exclusions
 from tag_keeper import fulltext as fulltext_mod
 from tag_keeper.fulltext import KINDS, Pending, app_data_names, find_entries, query_terms, run_pending, snippets
 from tag_keeper.hashing import hash_root
+from tag_keeper.locks import RootBusyError, root_lock
 from tag_keeper.plan import (
     ACTION_MOVE,
     OpOutcome,
@@ -82,12 +83,12 @@ from tag_keeper.plan import (
     check_op,
     force_resume_sync,
     journal_path,
+    journal_root,
     list_plans,
     load_plan,
     pending_restores,
     purge_quarantine,
     purgeable,
-    read_journal,
     retry_sync,
     save_new_plan,
     sync_paused,
@@ -198,40 +199,49 @@ def cmd_roots(args: argparse.Namespace, config: Config) -> int:
     return 0
 
 
+def _log_wait(who: str) -> None:
+    """同じルートで動いているほかの処理（Web の画面・MCP サーバーなど）を待つことを知らせる。"""
+    log.info("ほかの処理（%s）が終わるのを待っています", who)
+
+
 def cmd_scan(args: argparse.Namespace, config: Config) -> int:
     """ルートを走査してカタログを更新する。"""
     conn = connect(args.db)
     status = 0
     for rc in resolve_roots(config, args.roots):
         root_id = ensure_root(conn, rc.name, rc.path)
-        log.info("走査を始めます: %s (%s)", rc.name, rc.path)
-        with Progress(
-            SpinnerColumn(),
-            TextColumn("{task.description}"),
-            TextColumn("{task.completed:,} 件"),
-            TimeElapsedColumn(),
-            console=err_console,
-            transient=True,
-        ) as progress:
-            task = progress.add_task(f"走査中: {rc.name}", total=None)
-            skip = scan_exclusions(config, rc, TagStore(config.tags.dir).dir_types_of(rc.name))
-            for p, why in sorted(skip.items()):
-                log.info("走査しないフォルダ: %s（%s）", p, why)
-            try:
-                res = scan_root(
-                    conn,
-                    root_id,
-                    rc.path,
-                    config.safety,
-                    exclude=rc.exclude,
-                    accept_missing=args.accept_missing,
-                    on_progress=lambda n: progress.update(task, completed=n),
-                    exclude_paths=skip,
-                )
-            except RootUnavailableError as e:
-                log.error("%s", e)
-                status = 2
-                continue
+        # 走査とタグの追従が終わるまで、同じルートのプランの実行などを待たせる
+        with root_lock(args.db, rc.name, "走査", on_wait=_log_wait):
+            log.info("走査を始めます: %s (%s)", rc.name, rc.path)
+            with Progress(
+                SpinnerColumn(),
+                TextColumn("{task.description}"),
+                TextColumn("{task.completed:,} 件"),
+                TimeElapsedColumn(),
+                console=err_console,
+                transient=True,
+            ) as progress:
+                task = progress.add_task(f"走査中: {rc.name}", total=None)
+                skip = scan_exclusions(config, rc, TagStore(config.tags.dir).dir_types_of(rc.name))
+                for p, why in sorted(skip.items()):
+                    log.info("走査しないフォルダ: %s（%s）", p, why)
+                try:
+                    res = scan_root(
+                        conn,
+                        root_id,
+                        rc.path,
+                        config.safety,
+                        exclude=rc.exclude,
+                        accept_missing=args.accept_missing,
+                        on_progress=lambda n: progress.update(task, completed=n),
+                        exclude_paths=skip,
+                    )
+                except RootUnavailableError as e:
+                    log.error("%s", e)
+                    status = 2
+                    continue
+            # ツールの外での移動・改名に、タグを追従させる（P4）
+            TagStore(config.tags.dir).follow_moves(rc.name, res.moves)
         log.info(
             "走査を終えました: %s  見えた %s / 追加 %s / 変更 %s / 移動 %s / 消失 %s / 保留 %s / 読めないフォルダ %s",
             rc.name,
@@ -243,8 +253,6 @@ def cmd_scan(args: argparse.Namespace, config: Config) -> int:
             f"{res.held:,}",
             f"{res.unreadable:,}",
         )
-        # ツールの外での移動・改名に、タグを追従させる（P4）
-        TagStore(config.tags.dir).follow_moves(rc.name, res.moves)
         if res.held:
             status = max(status, 1)
     return status
@@ -286,9 +294,10 @@ def cmd_hash(args: argparse.Namespace, config: Config) -> int:
         )
         # inode で結び付かなかった移動（クラウド側での移動が「削除と新規」として届いたものなど）を、
         # 内容ハッシュで結び付け、タグを追従させる（F-ID-1・P4）
-        rl = relink_by_hash(conn, root_id, days=config.scan.relink_days)
-        if rl.moves:
-            TagStore(config.tags.dir).follow_moves(rc.name, rl.moves)
+        with root_lock(args.db, rc.name, "移動の結び付け", on_wait=_log_wait):
+            rl = relink_by_hash(conn, root_id, days=config.scan.relink_days)
+            if rl.moves:
+                TagStore(config.tags.dir).follow_moves(rc.name, rl.moves)
     return 0
 
 
@@ -1022,7 +1031,7 @@ def cmd_apply(args: argparse.Namespace, config: Config) -> int:
         out_console.print(f"実行できる {len(ok):,} 件、飛ばすもの {len(checks) - len(ok):,} 件。")
         out_console.print("[bold]確認だけで、何も動かしていません。[/bold]実行するには --yes を付けてください。")
         return 0
-    with _rich_progress() as progress:
+    with root_lock(args.db, plan.root, "プランの実行", on_wait=_log_wait), _rich_progress() as progress:
         result = apply_plan(
             conn,
             plan,
@@ -1095,16 +1104,18 @@ def cmd_undo(args: argparse.Namespace, config: Config) -> int:
         )
         out_console.print("[bold]確認だけで、何も動かしていません。[/bold]元に戻すには --yes を付けてください。")
         return 0
-    moves = any(i.kind == ACTION_MOVE for i in pending_restores(journal_path(_journal_dir(args), plan_id)))
-    with _rich_progress() as progress:
-        result = undo_plan(
-            conn,
-            plan_id,
-            journal_dir=_journal_dir(args),
-            snapshot=_snapper(args, config),
-            reporter=RichReporter(progress),
-            tags=TagStore(config.tags.dir),
-        )
+    journal = journal_path(_journal_dir(args), plan_id)
+    with root_lock(args.db, journal_root(journal), "取り消し", on_wait=_log_wait):
+        moves = any(i.kind == ACTION_MOVE for i in pending_restores(journal))
+        with _rich_progress() as progress:
+            result = undo_plan(
+                conn,
+                plan_id,
+                journal_dir=_journal_dir(args),
+                snapshot=_snapper(args, config),
+                reporter=RichReporter(progress),
+                tags=TagStore(config.tags.dir),
+            )
     if moves:
         # 提案を採用して動かしたものなら、その判断も取り消す（次の提案の例に使わないように。Web の画面と同じ）
         DecisionLog(args.db.parent / "decisions").revert(plan_id)
@@ -1132,7 +1143,7 @@ def cmd_purge(args: argparse.Namespace, config: Config) -> int:
             "（スナップショットが残っている間は、そこから手作業で取り出せます）。"
         )
         return 0
-    with _rich_progress() as progress:
+    with root_lock(args.db, items[0].root, "隔離を空にする", on_wait=_log_wait), _rich_progress() as progress:
         result = purge_quarantine(
             plan_id, journal_dir=_journal_dir(args), snapshot=_snapper(args, config), reporter=RichReporter(progress)
         )
@@ -1157,7 +1168,7 @@ def cmd_sync(args: argparse.Namespace, config: Config) -> int:
     if paused is None:
         log.info("このプランで止めたままの同期はありません: %s", plan_id)
         return 0
-    root = next((r["root"] for r in read_journal(journal) if r.get("event") == "apply"), "")
+    root = journal_root(journal)
     guard = _sync_guard(config, root)
     if guard is None:
         raise ConfigError(f"ルート {root} に同期クライアント（sync_client）が設定されていません")
@@ -1168,7 +1179,7 @@ def cmd_sync(args: argparse.Namespace, config: Config) -> int:
     if not args.retry:
         log.info("同期を止めたままです（%s）。--retry で再試行、--resume で再開します", paused or "理由の記録なし")
         return 1
-    with _rich_progress() as progress:
+    with root_lock(args.db, root, "削除の反映の再試行", on_wait=_log_wait), _rich_progress() as progress:
         error = retry_sync(plan_id, journal_dir=_journal_dir(args), sync=guard, reporter=RichReporter(progress))
     if error:
         log.error("まだ反映できません: %s", error)
@@ -1449,7 +1460,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         config = load_config(args.config)
         return int(args.func(args, config))
-    except (CatalogVersionError, ConfigError, PlanError, SnapshotError, SyncError, TagError) as e:
+    except (CatalogVersionError, ConfigError, PlanError, RootBusyError, SnapshotError, SyncError, TagError) as e:
         log.error("%s", e)
         return 2
     except sqlite3.DatabaseError as e:

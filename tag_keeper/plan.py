@@ -577,6 +577,13 @@ def read_journal(journal: Path) -> Iterator[dict[str, Any]]:
                 yield rec
 
 
+def journal_root(journal: Path) -> str:
+    """実行記録のプランのルート名。記録が無ければ空。"""
+    if not journal.exists():
+        return ""
+    return next((str(rec["root"]) for rec in read_journal(journal) if rec.get("event") == "apply"), "")
+
+
 def _append_moved(journal: Path, record: dict[str, Any], src: Path, dst: Path) -> None:
     """src を dst へ動かしたことを実行記録に残す。書けなければ（ディスクが一杯など）、元の場所へ戻して PlanError を投げる。
 

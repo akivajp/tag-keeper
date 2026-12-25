@@ -27,6 +27,7 @@ from tag_keeper.catalog import connect, last_scan, utcnow
 from tag_keeper.decisions import DecisionLog
 from tag_keeper.config import Config, ConfigError, RootConfig, load_config
 from tag_keeper.fulltext import KINDS, ORDERS, find_entries, query_terms, snippets
+from tag_keeper.locks import RootBusyError, root_lock
 from tag_keeper.plan import (
     ACTION_MOVE,
     ACTION_QUARANTINE,
@@ -41,6 +42,7 @@ from tag_keeper.plan import (
     apply_plan,
     fingerprint,
     journal_path,
+    journal_root,
     new_plan_id,
     save_new_plan,
     undo_plan,
@@ -58,6 +60,9 @@ log = logging.getLogger(__name__)
 CAT_DELETE = "削除（隔離フォルダへ）"
 # 1回の呼び出しで動かせる件数の上限（取り違えで大量に動かさないため）
 MAX_FILE_OPS = 500
+# 同じルートの走査やほかのプランの実行が終わるのを待つ秒数。過ぎたら断る
+# （長く待つと、クライアントが時間切れで諦めた後になってから動かしてしまう）
+LOCK_WAIT = 20.0
 
 # エージェントの文脈を食いつぶさないための上限
 MAX_RESULTS = 500
@@ -578,16 +583,18 @@ class AgentTools:
         config = self._config()
         if not journal_path(self._journal_dir, plan_id).exists():
             raise ValueError(f"実行記録がありません: {plan_id}")
-        items = pending_restores(journal_path(self._journal_dir, plan_id))
-        conn = connect(self.db_path)
-        try:
-            result = undo_plan(
-                conn, plan_id, journal_dir=self._journal_dir,
-                snapshot=Snapper(config.plan.snapper_config) if config.plan.snapper_config else None,
-                tags=self._store(config),
-            )
-        finally:
-            conn.close()
+        journal = journal_path(self._journal_dir, plan_id)
+        with root_lock(self.db_path, journal_root(journal), "エージェントの取り消し", wait=LOCK_WAIT):
+            items = pending_restores(journal)
+            conn = connect(self.db_path)
+            try:
+                result = undo_plan(
+                    conn, plan_id, journal_dir=self._journal_dir,
+                    snapshot=Snapper(config.plan.snapper_config) if config.plan.snapper_config else None,
+                    tags=self._store(config),
+                )
+            finally:
+                conn.close()
         if any(it.kind == ACTION_MOVE for it in items):
             # 提案を採用して動かしたものなら、その判断も取り消す（次の提案の例に使わないように。Web の画面と同じ）
             DecisionLog(Path(self.db_path).parent / "decisions").revert(plan_id)
@@ -612,19 +619,21 @@ class AgentTools:
         """操作を1つの整理プランとして書き出し、すぐ実行する（Web の画面のファイル操作と同じ流れ）。"""
         plans_dir = Path(self.db_path).parent / "plans"
         plan = Plan(id=new_plan_id(rc.name, f"agent-{kind}"), root=rc.name, root_path=rc.path, created_at=utcnow(), ops=ops)
-        save_new_plan(plan, plans_dir, self._journal_dir)
-        conn = connect(self.db_path)
-        try:
-            result = apply_plan(
-                conn, plan,
-                quarantine_dir=config.plan.quarantine_dir,
-                journal_dir=self._journal_dir,
-                snapshot=Snapper(config.plan.snapper_config) if config.plan.snapper_config else None,
-                sync=make_guard(rc.sync_client, rc.sync_service, rc.sync_guard),
-                tags=self._store(config),
-            )
-        finally:
-            conn.close()
+        # 断るときに、実行しなかったプランを残さないように、ロックを取ってからプランを書き出す
+        with root_lock(self.db_path, rc.name, "エージェントのプランの実行", wait=LOCK_WAIT):
+            save_new_plan(plan, plans_dir, self._journal_dir)
+            conn = connect(self.db_path)
+            try:
+                result = apply_plan(
+                    conn, plan,
+                    quarantine_dir=config.plan.quarantine_dir,
+                    journal_dir=self._journal_dir,
+                    snapshot=Snapper(config.plan.snapper_config) if config.plan.snapper_config else None,
+                    sync=make_guard(rc.sync_client, rc.sync_service, rc.sync_guard),
+                    tags=self._store(config),
+                )
+            finally:
+                conn.close()
         log.info("エージェントがプランを実行しました: %s（%d 件）", plan.id, len(result.done))
         out: dict[str, Any] = {"root": rc.name, "plan_id": plan.id, **_outcomes(result, "done")}
         out["undo"] = f"取り消すには undo_plan(plan_id=\"{plan.id}\")"
@@ -705,7 +714,7 @@ def build_server(tools: AgentTools) -> Any:
         def wrapper(*args: Any, **kwargs: Any) -> Any:
             try:
                 return fn(*args, **kwargs)
-            except (ConfigError, PathError, TagError, PlanError, SnapshotError, SyncError, ValueError, OSError) as e:
+            except (ConfigError, PathError, TagError, PlanError, RootBusyError, SnapshotError, SyncError, ValueError, OSError) as e:
                 raise ToolError(str(e)) from e
 
         return wrapper

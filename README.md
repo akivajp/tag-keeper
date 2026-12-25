@@ -230,6 +230,9 @@ and the theme (system, light or dark).
   bound address (against DNS rebinding).
 - One job runs at a time. Each job also writes its own log under
   `~/.local/share/tag-keeper/logs/jobs/` (logs older than 30 days are removed).
+- Scans, plan runs, undo and purge of the same root also take turns with the command line and
+  the MCP server. A job in the web UI waits in the background for up to 10 minutes, a command
+  waits until the other one has finished, and an agent is told to try again after 20 seconds.
 - **Kept up to date by itself.** While the server runs, each root is refreshed (scan, hash
   and the content-hash move matching) every 60 minutes and after every cloud-sync run
   (`[scan]`), and documents are read into the full-text index in the background at low

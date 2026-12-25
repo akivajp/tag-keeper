@@ -58,6 +58,7 @@ from tag_keeper.fulltext import KINDS, ORDERS, ExtractWorker, find_entries, inde
 from tag_keeper.hashing import hash_root, sha256_file
 from tag_keeper.history import HistoryError
 from tag_keeper.jobs import AutoRefresh, JobBusyError, JobManager, JobReporter, RootTiming
+from tag_keeper.locks import RootBusyError, root_lock
 from tag_keeper.media import MediaConverter
 from tag_keeper.organize import OllamaError
 from tag_keeper.plan import (
@@ -121,6 +122,12 @@ _PLAN_ID = re.compile(r"[\w.-]+")
 CAT_DELETE = "削除（隔離フォルダへ）"
 # レポートで画面に送る重複の組の数（多すぎると画面が重くなる）
 DUPLICATE_LIMIT = 300
+# 同じルートで動いている別のプロセス（CLI・MCP サーバー）の処理が終わるのを待つ秒数。過ぎたら、何も変えずに断る。
+# ジョブは裏で待つので画面は固まらないが、待つ間はほかのジョブを始められない。自動で始めたジョブは短くし、次の機会に回す。
+# 画面の操作にその場で答えるもの（移動の結び付け）は、すぐに断る
+LOCK_WAIT_JOB = 600.0
+LOCK_WAIT_AUTO = 10.0
+LOCK_WAIT_REQUEST = 2.0
 
 
 class Settings:
@@ -569,20 +576,21 @@ def create_app(
         rc = config.find_root(plan.root)
 
         def run(rep: JobReporter) -> dict[str, Any]:
-            conn = open_db()
-            try:
-                result = apply_plan(
-                    conn,
-                    plan,
-                    quarantine_dir=config.plan.quarantine_dir,
-                    journal_dir=settings.journal_dir,
-                    snapshot=Snapper(config.plan.snapper_config) if config.plan.snapper_config else None,
-                    sync=_guard(rc),
-                    reporter=rep,
-                    tags=settings.tags(config),
-                )
-            finally:
-                conn.close()
+            with job_lock(settings, plan.root, "プランの実行", rep):
+                conn = open_db()
+                try:
+                    result = apply_plan(
+                        conn,
+                        plan,
+                        quarantine_dir=config.plan.quarantine_dir,
+                        journal_dir=settings.journal_dir,
+                        snapshot=Snapper(config.plan.snapper_config) if config.plan.snapper_config else None,
+                        sync=_guard(rc),
+                        reporter=rep,
+                        tags=settings.tags(config),
+                    )
+                finally:
+                    conn.close()
             return _run_result(result)
 
         return start("apply", f"実行: {plan.id}", run, target=plan.id)
@@ -593,18 +601,19 @@ def create_app(
         config = settings.config()
 
         def run(rep: JobReporter) -> dict[str, Any]:
-            conn = open_db()
-            try:
-                result = undo_plan(
-                    conn,
-                    plan.id,
-                    journal_dir=settings.journal_dir,
-                    snapshot=Snapper(config.plan.snapper_config) if config.plan.snapper_config else None,
-                    reporter=rep,
-                    tags=settings.tags(config),
-                )
-            finally:
-                conn.close()
+            with job_lock(settings, plan.root, "取り消し", rep):
+                conn = open_db()
+                try:
+                    result = undo_plan(
+                        conn,
+                        plan.id,
+                        journal_dir=settings.journal_dir,
+                        snapshot=Snapper(config.plan.snapper_config) if config.plan.snapper_config else None,
+                        reporter=rep,
+                        tags=settings.tags(config),
+                    )
+                finally:
+                    conn.close()
             if any(op.action == ACTION_MOVE for op in plan.ops):
                 settings.decision_log.revert(plan.id)
             return _run_result(result)
@@ -623,12 +632,13 @@ def create_app(
             raise fail(409, f"隔離フォルダに残っているものがありません: {plan.id}")
 
         def run(rep: JobReporter) -> dict[str, Any]:
-            result = purge_quarantine(
-                plan.id,
-                journal_dir=settings.journal_dir,
-                snapshot=Snapper(config.plan.snapper_config) if config.plan.snapper_config else None,
-                reporter=rep,
-            )
+            with job_lock(settings, plan.root, "隔離を空にする", rep):
+                result = purge_quarantine(
+                    plan.id,
+                    journal_dir=settings.journal_dir,
+                    snapshot=Snapper(config.plan.snapper_config) if config.plan.snapper_config else None,
+                    reporter=rep,
+                )
             return {
                 "plan_id": plan.id,
                 "removed": result.removed,
@@ -653,7 +663,8 @@ def create_app(
                 rep.phase("常駐の同期を再開")
                 force_resume_sync(plan.id, journal_dir=settings.journal_dir, sync=guard)
                 return {"plan_id": plan.id, "sync_error": None}
-            error = retry_sync(plan.id, journal_dir=settings.journal_dir, sync=guard, reporter=rep)
+            with job_lock(settings, plan.root, "削除の反映の再試行", rep):
+                error = retry_sync(plan.id, journal_dir=settings.journal_dir, sync=guard, reporter=rep)
             if error:
                 raise SyncError(error)
             return {"plan_id": plan.id, "sync_error": None}
@@ -980,12 +991,15 @@ def create_app(
                 store.skip_relink(rc.name, str(row["relpath"]), str(row["sha256"] or ""))
                 return {"skipped": row["relpath"]}
             try:
-                old_rel, new_rel = link_move(conn, root_id, new_id, old_id)
-            except ValueError as e:
+                with root_lock(settings.db_path, rc.name, "移動の結び付け", wait=LOCK_WAIT_REQUEST):
+                    old_rel, new_rel = link_move(conn, root_id, new_id, old_id)
+                    moved = store.follow_moves(rc.name, [(old_rel, new_rel)])
+            except TagError:
+                raise
+            except (ValueError, RootBusyError) as e:
                 raise fail(409, str(e)) from e
         finally:
             conn.close()
-        moved = store.follow_moves(rc.name, [(old_rel, new_rel)])
         return {"from": old_rel, "to": new_rel, "tag_moves": moved}
 
     @app.post("/api/analyze/<root>")
@@ -2224,11 +2238,23 @@ def _attrs_match(path: str, conds: list[tuple[str, str, str]], values: dict[str,
     return True
 
 
+# 別のプロセスの処理を待っている段階の名前
+WAIT_PHASE = "ほかの処理の終了待ち"
 # ルートに対する処理の題名（画面の英語表示は i18n.js の辞書で訳す）
 ROOT_ACTION_TITLES = {"scan": "走査", "hash": "ハッシュ計算", "refresh": "最新にする（走査とハッシュ計算）"}
 
 
-def root_job(settings: Settings, config: Config, rc: RootConfig, action: str) -> Any:
+def job_lock(settings: Settings, root: str, what: str, rep: JobReporter, wait: float = LOCK_WAIT_JOB) -> Any:
+    """ジョブの中でルートのロックを取る。別のプロセスの処理を待つ間は、待っていることを進み具合に出す。"""
+
+    def on_wait(who: str) -> None:
+        rep.phase(WAIT_PHASE)
+        rep.note(f"ほかの処理（{who}）が終わるのを待っています")
+
+    return root_lock(settings.db_path, root, what, wait=wait, on_wait=on_wait)
+
+
+def root_job(settings: Settings, config: Config, rc: RootConfig, action: str, wait: float = LOCK_WAIT_JOB) -> Any:
     """ルートを走査する・ハッシュを計算する（refresh は両方）ジョブの本体を作る。
 
     走査の後はツールの外での移動・改名にタグを追従させ（P4）、ハッシュの後は inode で結び付かなかった移動を
@@ -2242,18 +2268,20 @@ def root_job(settings: Settings, config: Config, rc: RootConfig, action: str) ->
             root_id = ensure_root(conn, rc.name, rc.path)
             out: dict[str, Any] = {}
             if action in ("scan", "refresh"):
-                out["scan"] = _run_scan(conn, root_id, rc, config, rep)
-                # ツールの外での移動・改名に、タグを追従させる（P4）
-                moved = settings.tags(config).follow_moves(rc.name, out["scan"].pop("moves"))
+                with job_lock(settings, rc.name, "走査", rep, wait):
+                    out["scan"] = _run_scan(conn, root_id, rc, config, rep)
+                    # ツールの外での移動・改名に、タグを追従させる（P4）
+                    moved = settings.tags(config).follow_moves(rc.name, out["scan"].pop("moves"))
                 out["scan"]["tag_moves"] = moved
             if action in ("hash", "refresh"):
                 out["hash"] = _run_hash(conn, root_id, rc, rep)
-                rl = relink_by_hash(conn, root_id, days=config.scan.relink_days)
-                out["relink"] = {
-                    "files": rl.files,
-                    "ambiguous": rl.ambiguous,
-                    "tag_moves": settings.tags(config).follow_moves(rc.name, rl.moves),
-                }
+                with job_lock(settings, rc.name, "移動の結び付け", rep, wait):
+                    rl = relink_by_hash(conn, root_id, days=config.scan.relink_days)
+                    out["relink"] = {
+                        "files": rl.files,
+                        "ambiguous": rl.ambiguous,
+                        "tag_moves": settings.tags(config).follow_moves(rc.name, rl.moves),
+                    }
                 if rl.files:
                     rep.note(f"内容ハッシュで結び付けた移動 {rl.files:,} 件")
                 # 新しくハッシュを計算したファイルの本文を、裏ですぐに抽出させる
@@ -2327,7 +2355,7 @@ def start_auto_refresh(settings: Settings, jobs: JobManager, name: str) -> bool:
         jobs.start(
             "refresh",
             f"{AUTO_REFRESH_TITLE}: {rc.name}",
-            root_job(settings, config, rc, "refresh"),
+            root_job(settings, config, rc, "refresh", LOCK_WAIT_AUTO),
             target=rc.name,
             auto=True,
         )

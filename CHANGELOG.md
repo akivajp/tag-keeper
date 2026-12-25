@@ -43,6 +43,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The MCP server and the CLI find a file or folder whose name on disk is NFD (made on a Mac) when
   the path is given in NFC, and moving into such a folder no longer creates a second folder with
   the same visible name.
+- Scans, plan runs, undo and purge of the same root no longer overlap when they come from
+  different processes (the command line, the web UI, the MCP server). Overlapping runs could
+  leave tags on the old path, or bring back a half-deleted folder when an undo ran while its
+  quarantine was being emptied. One waits for the other; a crashed process never blocks the next.
 
 ## [0.28.0] - 2026-12-23
 
