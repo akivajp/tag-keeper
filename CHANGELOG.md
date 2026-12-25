@@ -18,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Applying and undoing a plan skip items whose folder has been replaced by a symlink that leads
   outside the root.
 - Saving which items to skip can no longer destroy the plan file when the write fails.
+- Two scans of the same root at the same time (the web server's automatic scan and `tag-keeper
+  scan`) no longer fail with a UNIQUE constraint error.
 
 ## [0.28.0] - 2026-12-23
 

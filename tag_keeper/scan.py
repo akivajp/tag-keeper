@@ -287,20 +287,24 @@ def scan_root(
     now = utcnow()
     res = ScanResult(seen=len(observed), unreadable=len(walk.unreadable))
 
-    live = {
-        row["relpath"]: row
-        for row in conn.execute(
-            "SELECT id, relpath, is_dir, size, mtime_ns, inode, missing_count"
-            " FROM entries WHERE root_id = ? AND gone_at IS NULL",
-            (root_id,),
-        )
-    }
-
-    # 既知のパスに移ってきたもの（新パス → 旧パス）
-    displaced = _find_displacements(live, observed, walk.unreadable)
-    moved_away = set(displaced.values())
-
     with conn:  # 1回の走査を1つのトランザクションで反映する
+        # カタログを読む前に書き込みのロックを取る。読んだ後に別の走査（Web の画面の自動の走査と CLI など）が
+        # 書き込むと、同じパスを二重に足そうとして失敗する
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
+        live = {
+            row["relpath"]: row
+            for row in conn.execute(
+                "SELECT id, relpath, is_dir, size, mtime_ns, inode, missing_count"
+                " FROM entries WHERE root_id = ? AND gone_at IS NULL",
+                (root_id,),
+            )
+        }
+
+        # 既知のパスに移ってきたもの（新パス → 旧パス）
+        displaced = _find_displacements(live, observed, walk.unreadable)
+        moved_away = set(displaced.values())
+
         # 存在中のパスは重複できない（一意の索引）ので、玉突きに関わる行は、いったん実在しえないパスへ退避する
         conn.executemany(
             "UPDATE entries SET relpath = ? WHERE id = ?",

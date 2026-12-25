@@ -569,3 +569,48 @@ def test_reused_inode_is_not_a_move(conn: sqlite3.Connection, root_id: int, root
     conn.commit()
     res = scan_root(conn, root_id, root, SAFETY)
     assert (res.moved, res.added, res.gone) == (0, 1, 1)
+
+
+def test_two_scans_at_the_same_time_do_not_collide(conn: sqlite3.Connection, root_id: int, root: Path, tmp_path: Path) -> None:
+    """Web の画面の自動の走査と CLI の走査が重なっても、後から書くほうが失敗しない。"""
+    import threading
+
+    from tag_keeper.catalog import connect
+
+    write(root / "a.txt")
+    write(root / "b.txt")
+    other = connect(tmp_path / "catalog.db")
+    other.execute("PRAGMA busy_timeout = 10000")
+    errors: list[Exception] = []
+    at_live = threading.Event()
+
+    def second() -> None:
+        c = connect(tmp_path / "catalog.db")
+        c.set_trace_callback(lambda sql: at_live.set() if "missing_count" in sql or "BEGIN IMMEDIATE" in sql else None)
+        try:
+            scan_root(c, root_id, root, SAFETY)
+        except Exception as e:  # noqa: BLE001 - 失敗を本体のスレッドで見せる
+            errors.append(e)
+        finally:
+            c.close()
+
+    # 先の走査が書き込みのロックを持っている間に、もう一方の走査を始める
+    other.execute("BEGIN IMMEDIATE")
+    t = threading.Thread(target=second)
+    t.start()
+    assert at_live.wait(10)
+    import time
+
+    time.sleep(0.2)
+    now = "2026-01-01T00:00:00+00:00"
+    for name in ("a.txt", "b.txt"):
+        st = (root / name).stat()
+        other.execute(
+            "INSERT INTO entries(root_id, relpath, is_dir, size, mtime_ns, inode, first_seen, last_seen) VALUES (?, ?, 0, ?, ?, ?, ?, ?)",
+            (root_id, name, st.st_size, st.st_mtime_ns, st.st_ino, now, now),
+        )
+    other.commit()
+    other.close()
+    t.join(30)
+    assert errors == []
+    assert live_paths(conn, root_id) == {"a.txt", "b.txt"}
