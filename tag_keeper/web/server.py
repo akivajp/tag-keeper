@@ -19,6 +19,7 @@ API の一覧:
 
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import os
@@ -34,6 +35,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from socketserver import ThreadingMixIn
 from typing import Any
+from urllib.parse import unquote_to_bytes
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 
 import bottle
@@ -235,6 +237,10 @@ def create_app(
             bottle.request.get_header("Origin"), bottle.request.get_header("Host")
         ):
             raise bottle.HTTPResponse(status=403, body="別のサイトからの書き込みは受け付けません")
+        try:
+            unquote_to_bytes(bottle.request.query_string).decode("utf-8")
+        except UnicodeDecodeError:
+            raise fail(400, "URL の中に、文字として正しくないものが含まれています") from None
 
     @app.hook("after_request")
     def security_headers() -> None:
@@ -255,7 +261,17 @@ def create_app(
         except bottle.HTTPError as e:
             # 大きすぎる・JSON でない。bottle の既定は HTML のページなので、画面に出せる形にする
             raise fail(e.status_code, f"リクエストを読めません（{e.status_line}）") from e
-        return data if isinstance(data, dict) else {}
+        if not isinstance(data, dict):
+            return {}
+        try:
+            json.dumps(data, ensure_ascii=False).encode("utf-8")
+        except UnicodeEncodeError:
+            # 片割れのサロゲート（"\ud800" など）は、ファイルの名前にもログにも書けない
+            raise fail(400, "リクエストに、文字として正しくないものが含まれています") from None
+        for key in ("paths", "items", "categories"):
+            if data.get(key) and not isinstance(data[key], list):
+                raise fail(400, f"{key} は配列にしてください")
+        return data
 
     def open_db() -> sqlite3.Connection:
         return connect(settings.db_path)
@@ -481,7 +497,7 @@ def create_app(
         config = settings.config()
         rc = root_config(config, str(data.get("root", "")))
         keys = data.get("categories") or []
-        unknown = [k for k in keys if k not in rules.CATEGORY_KEYS]
+        unknown = [str(k) for k in keys if not isinstance(k, str) or k not in rules.CATEGORY_KEYS]
         if unknown:
             raise fail(400, f"カテゴリが不明です: {', '.join(unknown)}")
         categories = [rules.CATEGORY_KEYS[k] for k in keys] or None
@@ -904,6 +920,8 @@ def create_app(
         if data.get("op") == "remove":
             return {"changed": store.undefine_attr(str(data.get("name", "")))}
         choices = data.get("choices") or []
+        if not isinstance(choices, (str, list)):
+            raise fail(400, "choices は配列か文字列にしてください")
         if isinstance(choices, str):
             choices = [c for c in re.split(r"[,、\n]", choices)]
         d = store.define_attr(str(data.get("name", "")), str(data.get("type", "")), [str(c) for c in choices])
@@ -1081,6 +1099,8 @@ def create_app(
         store = settings.tags(config)
         done = {"accept": 0, "reject": 0, "tags": 0, "attrs": 0}
         for it in data.get("items") or []:
+            if not isinstance(it, dict):
+                raise fail(400, "items の要素が不正です")
             rel = clean_relpath(str(it.get("path", "")))
             decision = str(it.get("decision", ""))
             if decision == "accept":
@@ -2032,6 +2052,8 @@ def create_app(
             except bottle.HTTPResponse:
                 raise  # 自分で返すと決めた応答（fail など）
             except Exception as e:  # noqa: BLE001 - 想定外の失敗も、HTML のページではなく画面に出せる形で返す
+                if isinstance(e, OSError) and e.errno == errno.ENAMETOOLONG:
+                    return fail(400, "名前かパスが長すぎます")
                 log.exception("処理に失敗しました: %s %s", bottle.request.method, bottle.request.path)
                 return fail(500, f"処理に失敗しました（{type(e).__name__}: {e}）")
 

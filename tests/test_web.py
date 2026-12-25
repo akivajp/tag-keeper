@@ -1076,3 +1076,38 @@ def test_deleting_a_folder_with_its_contents_and_tags_of_missing_files(env: dict
     f.unlink()
     app.post_json("/api/tags", {**tag, "tag": "y"}, headers=origin, status=404)
     assert app.post_json("/api/tags", {**tag, "op": "remove"}, headers=origin).json["changed"] == 1
+
+
+@pytest.mark.parametrize(
+    ("url", "body"),
+    [
+        ("/api/tags", {"paths": 5, "tag": "t"}),
+        ("/api/tags", {"paths": "docs", "tag": "t"}),
+        ("/api/tags", {"paths": ["\ud800"], "tag": "t"}),
+        ("/api/tags", {"paths": ["x" * 300], "tag": "t", "op": "add"}),
+        ("/api/attrs/defs", {"name": "n", "type": "choice", "choices": 5}),
+        ("/api/plans", {"categories": [{"a": 1}]}),
+        ("/api/review/data", {"items": [None]}),
+        ("/api/keep", {"path": "docs", "reason": "\ud800"}),
+        ("/api/fileops", {"op": "rename", "items": [{"path": "docs/report.pdf", "name": "x" * 300}]}),
+        ("/api/fileops", {"op": "mkdir", "parent": "", "name": "x" * 300}),
+    ],
+)
+def test_bad_values_are_refused_without_a_server_error(env: dict, url: str, body: dict) -> None:
+    run_job(env, "/api/roots/data/scan")
+    res = env["app"].post_json(url, {"root": "data", **body}, status="4*")
+    assert res.json["error"]
+    assert (env["root"] / "docs" / "report.pdf").exists()
+
+
+def test_bad_urls_are_refused_without_a_server_error(env: dict) -> None:
+    run_job(env, "/api/roots/data/scan")
+    assert env["app"].get("/api/history?root=data&path=" + "x" * 300, status=400).json["error"]
+    assert env["app"].get("/api/search?q=%ed%a0%80", status=400).json["error"]
+
+
+@pytest.mark.parametrize("value", ["[::1", "[", "a]b", "[x]:1"])
+def test_malformed_host_and_origin_are_refused(env: dict, value: str) -> None:
+    assert not host_allowed(value, "127.0.0.1")
+    env["app"].get("/api/state", extra_environ={"HTTP_HOST": value}, status=403)
+    env["app"].post_json("/api/tags", {}, headers={"Origin": f"http://{value}"}, status=403)

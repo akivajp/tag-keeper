@@ -72,7 +72,10 @@ def is_same_origin(origin: str | None, host: str | None) -> bool:
         return True
     if not host:
         return False
-    return urlsplit(origin).netloc == host
+    try:
+        return urlsplit(origin).netloc == host
+    except ValueError:  # 角括弧が閉じていないなど、壊れた値
+        return False
 
 
 def is_loopback(host: str) -> bool:
@@ -94,5 +97,8 @@ def host_allowed(host_header: str | None, bind_host: str) -> bool:
         return True
     if not host_header:
         return False
-    name = urlsplit("//" + host_header).hostname or ""
+    try:
+        name = urlsplit("//" + host_header).hostname or ""
+    except ValueError:  # 角括弧が閉じていないなど、壊れた値
+        return False
     return name in ("localhost", "127.0.0.1", "::1", bind_host.strip("[]"))

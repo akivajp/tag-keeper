@@ -38,6 +38,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   longer records the move backwards or the moved files as gone.
 - Plans made in the same second by two processes (two MCP servers, for example) no longer end
   up with the same ID, which mixed their journals and quarantine folders.
+- The web API answers malformed requests (wrong types, names that are too long, broken Unicode,
+  a broken `Host` or `Origin` header) with a 4xx error instead of 500.
 
 ## [0.28.0] - 2026-12-23
 
