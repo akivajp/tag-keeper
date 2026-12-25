@@ -1516,6 +1516,8 @@ function suggestionPanel(root, path, { auto = true, onAccept = null } = {}) {
   const holder = h('div', { class: 'suggestion' }, h('p', { class: 'muted' }, '提案を読み込み中…'));
   let loaded = false;
   let requested = false;
+  // 「作り直す」を押した後、新しい提案ができるまでの間: { created: 前の提案の作成日時, stale: 前の提案が返ってきた回数 }
+  let redo = null;
 
   async function load() {
     const q = new URLSearchParams({ root, path, model: models.current() });
@@ -1527,6 +1529,16 @@ function suggestionPanel(root, path, { auto = true, onAccept = null } = {}) {
       setChildren(holder, waiting(data, suggestWatch.byPath[path]));
       return;
     }
+    // 作り直している間は、保存済みの前の提案が返る。できるまで（失敗したら、その理由を）待つ画面のままにする。
+    // 「できた」と出ても前の提案のままなら、押す前の状態が遅れて届いたのかもしれないので、1回だけ次を待つ
+    if (redo && data.suggestion.created_at === redo.created) {
+      const req = suggestWatch.byPath[path];
+      if (!req || req.state !== 'done' || redo.stale++ < 1) {
+        setChildren(holder, req && req.state !== 'done' ? waiting(data, req) : h('p', { class: 'muted' }, '作り直しています…'));
+        return;
+      }
+    }
+    redo = null;
     loaded = true;
     render(data);
   }
@@ -1619,7 +1631,7 @@ function suggestionPanel(root, path, { auto = true, onAccept = null } = {}) {
       s.examples.length ? h('details', {}, h('summary', { class: 'muted small' }, t('参考にした過去の判断（{n} 件）', { n: s.examples.length })), h('ul', { class: 'small' }, s.examples.map((e) => h('li', {}, e)))) : null,
       h('div', { class: 'buttons', style: 'margin-top:.75rem' },
         h('button', { class: 'primary', onclick: accept, title: 'Enter でも採用できます' }, '採用リストに入れる'),
-        h('button', { onclick: () => { loaded = false; requestSuggestions(root, [path], { force: true }); setChildren(holder, h('p', { class: 'muted' }, '作り直しています…')); } }, '作り直す')),
+        h('button', { onclick: () => { loaded = false; redo = { created: s.created_at, stale: 0 }; requestSuggestions(root, [path], { force: true }); setChildren(holder, h('p', { class: 'muted' }, '作り直しています…')); } }, '作り直す')),
     );
     nameInput.focus({ preventScroll: true });
   }
