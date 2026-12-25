@@ -1070,3 +1070,26 @@ def test_scan_between_a_move_and_its_catalog_update(
     run_apply(conn, Plan("p1", "test", root, "", [_move_op(root, "d", "e")]), tmp_path)
     # 走査が先に新しい場所を記録していても、今あるものを消えたことにしない
     assert live_paths(conn, root_id, files_only=False) == {"e", "e/a.txt", "keep.txt"}
+
+
+def test_plans_made_at_the_same_moment_get_different_ids(root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    write(root / "a.tmp")
+    write(root / "b.tmp")
+    plans, journal = tmp_path / "plans", tmp_path / "journal"
+    write(journal / "p1-2.jsonl", "")  # 実行記録だけが残っている ID も使わない
+    real = plan_module.write_plan
+    rivals = [Plan("p1", "test", root, "", [_delete_op(root, "b.tmp")])]
+
+    def raced_write(plan: Plan, path: Path, **kwargs) -> None:
+        # 空いているのを確かめた直後に、別のプロセスが同じ ID のプランを書く
+        if rivals:
+            real(rivals.pop(), path, exclusive=True)
+        real(plan, path, **kwargs)
+
+    monkeypatch.setattr(plan_module, "write_plan", raced_write)
+    mine = Plan("p1", "test", root, "", [_delete_op(root, "a.tmp")])
+    path = plan_module.save_new_plan(mine, plans, journal)
+    assert (mine.id, path) == ("p1-3", plans / "p1-3.toml")
+    assert [op.path for op in load_plan(plans / "p1.toml").ops] == ["b.tmp"]
+    assert [op.path for op in load_plan(path).ops] == ["a.tmp"]
+    assert sorted(p.name for p in plans.iterdir()) == ["p1-3.toml", "p1.toml"]

@@ -42,8 +42,8 @@ from tag_keeper.plan import (
     fingerprint,
     journal_path,
     new_plan_id,
+    save_new_plan,
     undo_plan,
-    write_plan,
 )
 from tag_keeper.syncguard import SyncError, make_guard
 from tag_keeper.tags import TagError, TagStore, normalize_tag
@@ -606,11 +606,7 @@ class AgentTools:
         """操作を1つの整理プランとして書き出し、すぐ実行する（Web の画面のファイル操作と同じ流れ）。"""
         plans_dir = Path(self.db_path).parent / "plans"
         plan = Plan(id=new_plan_id(rc.name, f"agent-{kind}"), root=rc.name, root_path=rc.path, created_at=utcnow(), ops=ops)
-        base, n = plan.id, 1
-        while (plans_dir / f"{plan.id}.toml").exists() or journal_path(self._journal_dir, plan.id).exists():
-            n += 1
-            plan.id = f"{base}-{n}"
-        write_plan(plan, plans_dir / f"{plan.id}.toml")
+        save_new_plan(plan, plans_dir, self._journal_dir)
         conn = connect(self.db_path)
         try:
             result = apply_plan(

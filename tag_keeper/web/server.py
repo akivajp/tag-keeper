@@ -82,9 +82,9 @@ from tag_keeper.plan import (
     purgeable,
     read_journal,
     retry_sync,
+    save_new_plan,
     set_skips,
     undo_plan,
-    write_plan,
 )
 from tag_keeper.report import build_report, structure_issues, user_report
 from tag_keeper.scan import RootUnavailableError, link_move, relink_by_hash, relink_candidates, scan_root
@@ -306,20 +306,6 @@ def create_app(
         if job is not None and jobs.busy() and job.target == plan_id:
             raise fail(409, f"このプランは処理の途中です: {job.title}")
 
-    # 同じ秒に作ったプランが同じ ID になり、前のプランを上書きしないようにする
-    plan_save_lock = threading.Lock()
-
-    def save_new_plan(plan: Plan) -> Path:
-        """新しいプランを書き出す。同じ ID のプランか実行記録が既にあれば、ID に連番を足す。"""
-        with plan_save_lock:
-            base, n = plan.id, 1
-            while (settings.plans_dir / f"{plan.id}.toml").exists() or journal_path(settings.journal_dir, plan.id).exists():
-                n += 1
-                plan.id = f"{base}-{n}"
-            path = settings.plans_dir / f"{plan.id}.toml"
-            write_plan(plan, path)
-            return path
-
     # --- 画面（静的ファイル） ---
 
     @app.route("/")
@@ -514,7 +500,7 @@ def create_app(
             rep.phase("対象の状態の記録", total=len(report.findings))
             plan = build_plan(report, rc.name, rc.path, categories, include_review=include_review)
             rep.set_done(len(report.findings))
-            save_new_plan(plan)
+            save_new_plan(plan, settings.plans_dir, settings.journal_dir)
             return {"plan_id": plan.id, "ops": len(plan.ops)}
 
         return start("plan", f"プランの作成: {rc.name}", run, target=rc.name)
@@ -1540,7 +1526,7 @@ def create_app(
             )
         if not plan.ops:
             raise fail(400, "動かすものがありません（名前も場所も変わらない）")
-        plan_path = save_new_plan(plan)
+        plan_path = save_new_plan(plan, settings.plans_dir, settings.journal_dir)
         out: dict[str, Any] = {"plan_id": plan.id, "ops": len(plan.ops)}
         if data.get("apply"):
             try:
@@ -2018,7 +2004,7 @@ def create_app(
                 )
         if not plan.ops:
             raise fail(400, "変えるものがありません（名前も場所も同じ）")
-        plan_path = save_new_plan(plan)
+        plan_path = save_new_plan(plan, settings.plans_dir, settings.journal_dir)
         try:
             job = start_apply(plan)
         except bottle.HTTPResponse:

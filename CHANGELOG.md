@@ -36,6 +36,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A sync client paused for a plan is resumed even when the journal cannot be written (disk full).
 - A scan overtaken by a move or a quarantine (from the MCP server, the web UI or the CLI) no
   longer records the move backwards or the moved files as gone.
+- Plans made in the same second by two processes (two MCP servers, for example) no longer end
+  up with the same ID, which mixed their journals and quarantine folders.
 
 ## [0.28.0] - 2026-12-23
 

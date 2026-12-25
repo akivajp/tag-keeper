@@ -23,6 +23,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import threading
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -272,8 +273,11 @@ def _human_size(n: float) -> str:
     return f"{n:.1f}TB"
 
 
-def write_plan(plan: Plan, path: Path) -> None:
-    """プランを TOML で書き出す。1操作を1行にし、カテゴリごとに見出しのコメントを付ける。"""
+def write_plan(plan: Plan, path: Path, *, exclusive: bool = False) -> None:
+    """プランを TOML で書き出す。1操作を1行にし、カテゴリごとに見出しのコメントを付ける。
+
+    exclusive なら、path に既に何かあるときは上書きせずに FileExistsError を投げる。
+    """
     lines = [
         "# tag-keeper の整理プラン。",
         "# 残したいものは、その行を消すか、先頭に skip = true を足してください。",
@@ -313,19 +317,41 @@ def write_plan(plan: Plan, path: Path) -> None:
     lines.append("]")
     path.parent.mkdir(parents=True, exist_ok=True)
     text = "\n".join(lines) + "\n"
-    if path.exists() and not path.is_file():
+    if not exclusive and path.exists() and not path.is_file():
         # /dev/stdout など。置き換えられないので、そのまま書く
         path.write_text(text, encoding="utf-8")
         return
     # 別名で書いてから置き換える（書き直しの途中で失敗しても、前のプランを失わないように）。リンクは、その先を書き直す
-    target = Path(os.path.realpath(path))
-    tmp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+    target = path if exclusive else Path(os.path.realpath(path))
+    tmp = target.with_name(f".{target.name}.{os.getpid()}-{threading.get_ident()}.tmp")
     try:
         tmp.write_text(text, encoding="utf-8")
-        os.replace(tmp, target)
+        if exclusive:
+            rename_noreplace(tmp, target)
+        else:
+            os.replace(tmp, target)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
+
+
+def save_new_plan(plan: Plan, plans_dir: Path, journal_dir: Path) -> Path:
+    """新しいプランを plans_dir に書き出し、そのパスを返す。
+
+    同じ ID のプランか実行記録が既にあれば、ID に連番を足す。同じ秒に別のプロセス（MCP サーバーと Web の画面など）が
+    同じルートのプランを作っても、相手のプランを上書きしない（ID を共有すると、実行記録と隔離先も混ざる）。
+    """
+    base, n = plan.id, 1
+    while True:
+        path = plans_dir / f"{plan.id}.toml"
+        if not path.exists() and not journal_path(journal_dir, plan.id).exists():
+            try:
+                write_plan(plan, path, exclusive=True)
+                return path
+            except FileExistsError:
+                pass  # 確かめた直後に、別のプロセスが同じ ID で書いた
+        n += 1
+        plan.id = f"{base}-{n}"
 
 
 def load_plan(path: Path) -> Plan:

@@ -89,6 +89,7 @@ from tag_keeper.plan import (
     purgeable,
     read_journal,
     retry_sync,
+    save_new_plan,
     sync_paused,
     undo_plan,
     write_plan,
@@ -873,8 +874,11 @@ def cmd_plan(args: argparse.Namespace, config: Config) -> int:
     review = sum(1 for f in report.findings if f.needs_review)
     if review and not args.include_review:
         log.info("中身の確認が要る候補 %d 件はプランに含めていません（report で確認できます。含めるには --include-review）", review)
-    out = args.output or _plans_dir(args) / f"{plan.id}.toml"
-    write_plan(plan, out)
+    if args.output:
+        out = args.output
+        write_plan(plan, out)
+    else:
+        out = save_new_plan(plan, _plans_dir(args), _journal_dir(args))
 
     table = Table(title=f"整理プラン {plan.id}")
     for col, just in (("カテゴリ", "left"), ("件数", "right"), ("ファイル", "right"), ("容量", "right")):
