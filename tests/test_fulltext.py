@@ -504,3 +504,25 @@ def test_search_under_a_folder_named_in_nfd(conn: sqlite3.Connection, root_id: i
     scan_root(conn, root_id, root, SafetyConfig())
     assert [r["relpath"] for r in fulltext.find_entries(conn, root_id, under="データ")] == [f"{nfd}/a.txt"]
     assert [r["relpath"] for r in fulltext.find_entries(conn, root_id, under=nfd)] == [f"{nfd}/a.txt"]
+
+
+def test_a_corrupt_office_file_does_not_stop_the_rest(conn: sqlite3.Connection, root_id: int, root: Path, tmp_path: Path) -> None:
+    """圧縮されたデータが壊れた Office 文書は「読めない」と記録し、残りのファイルの抽出を続ける。"""
+    import zipfile
+
+    path = root / "broken.docx"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("word/document.xml", "".join(f"<w:p>見積 {i * 7919 % 1000}</w:p>" for i in range(2000)))
+    data = bytearray(path.read_bytes())
+    data[60:90] = b"\xff" * 30  # 圧縮されたデータの先頭を壊す（ZIP の目次は無事）
+    path.write_bytes(data)
+    write(root / "later.txt", "後ろのファイルの本文")
+    scan_root(conn, root_id, root, SafetyConfig())
+    hash_root(conn, root_id, root)
+    config = Config(roots=[RootConfig(name="test", path=root)])
+    config.tags.dir = tmp_path / "tags"
+    res = fulltext.run_pending(conn, root_id, root, config)
+    assert (res.done, res.errors) == (2, 1)
+    assert [r["relpath"] for r in fulltext.find_entries(conn, root_id, text="後ろのファイル")] == ["later.txt"]
+    assert extract.extract(path).method == "none"  # 整理の提案のための読み取りも、例外にしない

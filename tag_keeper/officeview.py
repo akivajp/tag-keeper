@@ -375,7 +375,7 @@ def image_part(path: Path, part: str) -> tuple[bytes, str]:
             if info.file_size > MAX_IMAGE_BYTES:
                 raise OfficeError(f"画像が大きすぎます: {part}")
             return z.read(part), mime
-    except (zipfile.BadZipFile, KeyError) as e:
+    except (zipfile.BadZipFile, zlib.error, EOFError, KeyError) as e:
         raise OfficeError(f"画像を取り出せません: {part}") from e
 
 

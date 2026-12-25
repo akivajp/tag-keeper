@@ -49,6 +49,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   quarantine was being emptied. One waits for the other; a crashed process never blocks the next.
 - Deleting (quarantining) something that was renamed outside the tool and not scanned since takes
   its tags along; they used to stay on the old path and did not come back with undo.
+- One corrupt Office file (damaged compressed data, such as a half-synced file) no longer stops text
+  extraction for every file after it; it is recorded as unreadable, like other broken files.
 
 ## [0.28.0] - 2026-12-23
 

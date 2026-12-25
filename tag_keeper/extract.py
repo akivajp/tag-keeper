@@ -22,6 +22,7 @@ import subprocess
 import tempfile
 import unicodedata
 import zipfile
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -142,7 +143,8 @@ def extract(path: Path, max_chars: int = 4000, use_images: bool = True) -> Extra
             if path.stat().st_size > MAX_IMAGE_BYTES:
                 return Extracted("none", note="画像が大きすぎる")
             return Extracted("image", image=path.read_bytes())
-    except (OSError, zipfile.BadZipFile, subprocess.TimeoutExpired) as e:
+    except (OSError, zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, subprocess.TimeoutExpired) as e:
+        # zlib.error・EOFError は、圧縮されたデータが壊れた・途中で切れた Office 文書（同期の途中のファイルなど）
         log.warning("内容を読めませんでした: %s (%s)", path, e)
         return Extracted("none", note=f"読めない: {e}")
     return Extracted("none", note="内容を読まない種類")
@@ -314,6 +316,8 @@ def extract_text(
         if e.filename and Path(str(e.filename)).name in ("pdftotext", "pdftoppm", "tesseract", "nice"):
             return Extracted("unavailable", note=f"{e.filename} がありません")
         return Extracted("error", note=f"読めない: {e}")
-    except (OSError, zipfile.BadZipFile, ValueError, RuntimeError) as e:
+    except (OSError, zipfile.BadZipFile, zlib.error, EOFError, ValueError, RuntimeError) as e:
+        # zlib.error・EOFError は、圧縮されたデータが壊れた・途中で切れた Office 文書。ここで受けないと、
+        # 1件のために残りのファイルの抽出まで止まる
         return Extracted("error", note=f"読めない: {e}")
     return Extracted("none", note="内容を読まない種類")
