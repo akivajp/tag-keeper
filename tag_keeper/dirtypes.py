@@ -184,6 +184,7 @@ def scan_exclusions(config: Config, rc: RootConfig, types: dict[str, str]) -> di
     - 「除外」の型を付けたフォルダ
     - 複製として登録したフォルダ（[[roots]] の replicas。F-SC-6）
     - このルートの中にある、別のルート（入れ子のルート。それぞれのルートとして管理するので、二重に数えない）
+    - このルートの中にある隔離先（ホームをルートにしたときなど。隔離したものをもう一度候補にして動かすと、取り消せなくなる）
     """
     out: dict[str, str] = {}
     for p, t in types.items():
@@ -201,4 +202,7 @@ def scan_exclusions(config: Config, rc: RootConfig, types: dict[str, str]) -> di
             continue
         if rel not in ("", "."):
             out[rel] = f"ルート {other.name}"
+    quarantine = config.plan.quarantine_dir.resolve()
+    if base in quarantine.parents:
+        out[quarantine.relative_to(base).as_posix()] = "隔離フォルダ"
     return out

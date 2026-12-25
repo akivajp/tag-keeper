@@ -7,7 +7,7 @@ from pathlib import Path
 
 from conftest import live_paths, write
 from tag_keeper import dirtypes
-from tag_keeper.config import Config, RootConfig, SafetyConfig
+from tag_keeper.config import Config, PlanConfig, RootConfig, SafetyConfig
 from tag_keeper.scan import scan_root
 from tag_keeper.tags import TagStore
 
@@ -125,3 +125,12 @@ def test_types_work_for_folders_with_nfd_names(conn: sqlite3.Connection, root_id
     # 付けた型は、カタログのパス（NFD）で尋ねても当たる
     store.set_dir_type("test", nfd, "archive")
     assert dirtypes.effective_type(conn, root_id, nfd, store.dir_types_of("test")).type == "archive"
+
+
+def test_scan_skips_the_quarantine_inside_a_root(tmp_path: Path, root: Path) -> None:
+    """ルートの中に隔離先があるとき（ホームをルートにしたときなど）、隔離したものを数え直さない。"""
+    rc = RootConfig("test", root)
+    config = Config(roots=[rc], plan=PlanConfig(quarantine_dir=root / ".local" / "share" / "tag-keeper" / "quarantine"))
+    assert list(dirtypes.scan_exclusions(config, rc, {})) == [".local/share/tag-keeper/quarantine"]
+    config.plan.quarantine_dir = tmp_path / "elsewhere"
+    assert dirtypes.scan_exclusions(config, rc, {}) == {}

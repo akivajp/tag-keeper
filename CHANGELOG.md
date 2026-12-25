@@ -22,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   scan`) no longer fail with a UNIQUE constraint error.
 - Tags written by another process on the same machine (the web server and the MCP server, for
   example) at the same moment are no longer missed until the next change.
+- A quarantine folder inside a root is not scanned any more; its items were suggested for
+  cleanup again, which broke undo of the first plan.
 
 ## [0.28.0] - 2026-12-23
 

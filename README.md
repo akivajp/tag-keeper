@@ -271,7 +271,8 @@ and the theme (system, light or dark).
   draft it, and inbox suggestions show it to the model when choosing a destination.
 - **Replicas and nested roots.** A folder inside a root that is a copy of another root
   (`replicas = { "OneDrive" = "onedrive" }`) is left out of scanning, duplicates and plans, and
-  so is a folder that is itself configured as another root.
+  so is a folder that is itself configured as another root. A quarantine folder inside a root
+  (when the root is your home folder, for example) is left out too.
 - **Relations between two items** (previous version, derived from, attached to, …; you can add
   your own kinds) can be linked from the file browser's details. They follow moves and come
   back with undo.

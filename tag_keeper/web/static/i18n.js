@@ -246,7 +246,7 @@ const I18N_EN = {
   '受け皿。名前に関係なく「整理」の画面の対象にします。': 'An inbox: shown on the Inbox page whatever its name.',
   '完了したものの保管場所。構造の見直しの対象から外します。': 'An archive of finished things. Left out of the structure review.',
   '走査しません（キャッシュなど）。次の走査から、カタログでは消えた扱いになります。': 'Not scanned (caches and the like). From the next scan it counts as gone in the catalog.',
-  '走査しないフォルダ: {list}': 'Not scanned: {list}', '{path}（{reason}）': '{path} ({reason})', '除外の型': 'excluded type',
+  '走査しないフォルダ: {list}': 'Not scanned: {list}', '{path}（{reason}）': '{path} ({reason})', '除外の型': 'excluded type', '隔離フォルダ': 'quarantine folder',
   // --- 整理の支援の残り（0.15） ---
   '構造の見直しの提案': 'Structure review',
   '人の判断が要るので、自動では何もしません。フォルダを開いて見直すか、「残す」で以後は出さないようにできます。保管・まとまり・アプリ管理の型のフォルダの中は見ていません。':
