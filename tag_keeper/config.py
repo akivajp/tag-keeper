@@ -197,6 +197,22 @@ class ExtractConfig:
 
 
 @dataclass
+class SemanticConfig:
+    """意味検索（要件 F-SE-6 のうち、文章の意味）の設定。model を指定したときだけ動く。"""
+
+    # 埋め込みのモデル（[organize] ollama_url の ollama のもの。例: "embeddinggemma-2:270m"）。空なら意味検索を使わない
+    model: str = ""
+    # 本文をこの文字数ほどの文章に分けて埋め込み、前の文章と chunk_overlap 文字だけ重ねる
+    chunk_chars: int = 800
+    chunk_overlap: int = 100
+    # 1ファイルから埋め込む文章の数の上限（先頭から）。索引の大きさと時間を抑えるため
+    max_chunks: int = 20
+    # 検索の文と書類の文章の書き方（{text} を置き換える）。空なら、知っているモデルは決まった書き方、ほかはそのまま渡す
+    query_prompt: str = ""
+    document_prompt: str = ""
+
+
+@dataclass
 class TranscribeConfig:
     """音声・動画の書き起こし（要件 F-EX-2）の設定。faster-whisper が要る（pip install 'tag-keeper[transcribe]'）。"""
 
@@ -309,6 +325,7 @@ class Config:
     extract: ExtractConfig = field(default_factory=ExtractConfig)
     organize: OrganizeConfig = field(default_factory=OrganizeConfig)
     ai: AiConfig = field(default_factory=AiConfig)
+    semantic: SemanticConfig = field(default_factory=SemanticConfig)
     transcribe: TranscribeConfig = field(default_factory=TranscribeConfig)
     digest: DigestConfig = field(default_factory=DigestConfig)
 
@@ -442,7 +459,7 @@ class _Table:
 
 
 # 設定ファイルに書けるセクション（これ以外は、綴りの違いとみなして知らせる）
-_SECTIONS = ("roots", "hygiene", "safety", "scan", "plan", "tags", "extract", "organize", "ai", "transcribe", "digest")
+_SECTIONS = ("roots", "hygiene", "safety", "scan", "plan", "tags", "extract", "organize", "ai", "semantic", "transcribe", "digest")
 
 
 def load_config(path: Path | None = None) -> Config:
@@ -604,6 +621,26 @@ def load_config(path: Path | None = None) -> Config:
     ai.batch = ai_raw.get_int("batch", ai.batch)
     ai_raw.finish()
 
+    sm = table("semantic")
+    semantic = SemanticConfig()
+    semantic.model = sm.get_str("model", semantic.model).strip()
+    semantic.chunk_chars = sm.get_int("chunk_chars", semantic.chunk_chars)
+    semantic.chunk_overlap = sm.get_int("chunk_overlap", semantic.chunk_overlap)
+    semantic.max_chunks = sm.get_int("max_chunks", semantic.max_chunks)
+    semantic.query_prompt = sm.get_str("query_prompt", semantic.query_prompt)
+    semantic.document_prompt = sm.get_str("document_prompt", semantic.document_prompt)
+    sm.finish()
+    if semantic.max_chunks < 1 or semantic.chunk_overlap < 0 or semantic.chunk_chars < 100 or semantic.chunk_overlap * 2 >= semantic.chunk_chars:
+        raise ConfigError(
+            f"{path}: [semantic] の chunk_chars は 100 以上、chunk_overlap は 0 以上で chunk_chars の半分未満、max_chunks は 1 以上にしてください"
+        )
+    for key in ("query_prompt", "document_prompt"):
+        if (value := getattr(semantic, key)) and "{text}" not in value:
+            raise ConfigError(f"{path}: [semantic] の {key} には {{text}} を入れてください: {value!r}")
+    if "@" in semantic.model:
+        # 「モデル名@送り先」（OpenAI 互換の API・Claude API）の埋め込みには対応していない
+        raise ConfigError(f"{path}: [semantic] の model には ollama のモデルを指定してください: {semantic.model}")
+
     tr = table("transcribe")
     transcribe = TranscribeConfig()
     transcribe.auto = tr.get_bool("auto", transcribe.auto)
@@ -632,6 +669,6 @@ def load_config(path: Path | None = None) -> Config:
             f"{path}: [ai] batch・[transcribe] batch は 0 以上、[transcribe] max_minutes・[digest] every_hours・days は 1 以上にしてください"
         )
     return Config(
-        roots=roots, hygiene=hygiene, safety=safety, scan=scan, plan=plan, tags=tags, extract=extract, organize=organize, ai=ai,
+        roots=roots, hygiene=hygiene, safety=safety, scan=scan, plan=plan, tags=tags, extract=extract, organize=organize, ai=ai, semantic=semantic,
         transcribe=transcribe, digest=digest,
     )

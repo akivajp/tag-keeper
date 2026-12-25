@@ -22,7 +22,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from tag_keeper import __version__, rules
+from tag_keeper import __version__, organize, rules, semantic
 from tag_keeper.catalog import connect, last_scan, utcnow
 from tag_keeper.decisions import DecisionLog
 from tag_keeper.config import Config, ConfigError, RootConfig, load_config
@@ -185,14 +185,21 @@ class AgentTools:
         direct_only: bool = False,
         offset: int = 0,
         order: str = "",
+        meaning: str = "",
     ) -> dict[str, Any]:
         """アイテムを探す（Web の画面の検索と同じ条件）。root を省くと全ルートを探す。
 
         untagged はタグが1つも効いていないもの、direct_only はフォルダからの継承を見ずに、直接付いたタグだけで判定する。
         offset は先頭から飛ばす件数（既定はルート名・パスの順に並ぶので、next_offset を渡せば続きが読める）。
         order は並び順（""・"mtime"・"added"。fulltext.ORDERS）。指定すると全ルートを通して新しい順に並べ、ほかの条件が無くても探せる。
+        meaning は、ほかの条件で絞り込んだものを、この文に意味の近い順に並べる（semantic.TOP 件まで）。
         """
         config = self._config()
+        meaning = meaning.strip()
+        if meaning and order:
+            raise ValueError("meaning（意味の近い順）と order は一緒に指定できません")
+        if meaning and not semantic.enabled(config):
+            raise ValueError("意味検索は使わない設定です（設定の [semantic] model）。meaning を使わずに探してください")
         store = self._store(config)
         words = [w for w in (words or []) if w.strip()]
         include = [store.canonical(t) for t in (tags or []) if t.strip()]
@@ -200,9 +207,9 @@ class AgentTools:
         conds = [_parse_attr_cond(a) for a in (attrs or []) if a.strip()]
         if kind and kind not in KINDS:
             raise ValueError(f"種類が不正です: {kind}（使えるもの: {', '.join(sorted(KINDS))}）")
-        if not (words or text.strip() or kind or include or exclude or conds or under or after or before
+        if not (words or text.strip() or meaning or kind or include or exclude or conds or under or after or before
                 or min_size is not None or max_size is not None or untagged or order):
-            raise ValueError("探す条件（words・text・kind・tags・exclude_tags・untagged・attrs・under・after・before・大きさ のどれか）を指定してください")
+            raise ValueError("探す条件（words・text・meaning・kind・tags・exclude_tags・untagged・attrs・under・after・before・大きさ のどれか）を指定してください")
         if untagged and include:
             raise ValueError("untagged（タグ無し）と tags は一緒に指定できません")
         if order not in ORDERS:
@@ -213,6 +220,8 @@ class AgentTools:
         under_rel = self._relpath(self._root(config, root), under, must_exist=False) if root else clean_relpath(under)
         terms = query_terms(text)
         roots = [self._root(config, root)] if root else list(config.roots)
+        if meaning and root and not semantic.root_allowed(config, roots[0]):
+            raise ValueError(semantic.not_allowed_message(config, roots[0]))
         # 当てはまったもの（ルート名, パス, 行）。並び順はルートの順のあと、各ルートの中で order の順
         matched: list[tuple[str, str, Any]] = []
         conn = connect(self.db_path)
@@ -247,9 +256,16 @@ class AgentTools:
                 # 全ルートを通して新しい順にする（同じ日時は、設定のルートの順・パスの順のまま。sort は安定）
                 col = "mtime_ns" if order == "mtime" else "first_seen"
                 matched.sort(key=lambda m: m[2][col], reverse=True)
+            hits: dict[str, semantic.Hit] = {}
+            if meaning:
+                hits = semantic.search(conn, config, meaning, (m[2]["sha256"] for m in matched if not m[2]["is_dir"]))
+                matched = sorted((m for m in matched if m[2]["sha256"] in hits), key=lambda m: hits[m[2]["sha256"]].order)
             total = len(matched)
             shown = matched[offset : offset + limit]
-            snips = snippets(conn, [m[2]["sha256"] for m in shown if m[2]["sha256"]], terms) if terms else {}
+            if meaning:
+                snips = {sha: hit.snippet for sha, hit in hits.items()}
+            else:
+                snips = snippets(conn, [m[2]["sha256"] for m in shown if m[2]["sha256"]], terms) if terms else {}
             items: list[dict[str, Any]] = []
             for name, p, r in shown:
                 items.append({
@@ -263,6 +279,7 @@ class AgentTools:
                     "tags": _flat_tags(store.tags_of(name, p)),
                     "attrs": _flat_attrs(store.attrs_of(name, p)),
                     **({"snippet": snips[r["sha256"]]} if r["sha256"] in snips else {}),
+                    **({"score": round(hits[r["sha256"]].score, 4)} if meaning else {}),
                 })
         finally:
             conn.close()
@@ -716,7 +733,8 @@ def build_server(tools: AgentTools) -> Any:
         def wrapper(*args: Any, **kwargs: Any) -> Any:
             try:
                 return fn(*args, **kwargs)
-            except (ConfigError, PathError, TagError, PlanError, RootBusyError, SnapshotError, SyncError, ValueError, OSError) as e:
+            except (ConfigError, PathError, TagError, PlanError, RootBusyError, SnapshotError, SyncError, ValueError, OSError,
+                    organize.OllamaError, semantic.SemanticError) as e:
                 raise ToolError(str(e)) from e
 
         return wrapper
@@ -749,6 +767,7 @@ def build_server(tools: AgentTools) -> Any:
         direct_only: bool = False,
         offset: int = 0,
         order: str = "",
+        meaning: str = "",
     ) -> dict[str, Any]:
         """ファイル（folders=true ならフォルダも）を探す。条件はすべて AND で、少なくとも1つ要る。
 
@@ -773,9 +792,11 @@ def build_server(tools: AgentTools) -> Any:
             offset: 先頭から飛ばす件数。結果に next_offset があれば、それを渡すと続きが返る（既定の並びはルート・パスの順）。
             order: 並び順。"mtime" は更新日時の新しい順、"added" はカタログに現れた（追加された）日時の新しい順で、全ルートを通して並べる。
                 指定すれば、ほかの条件が無くても全件から新しい順に返す（最近の追加・更新を見るとき）。結果の added が追加日時。
+            meaning: 探したい内容を表す文。ほかの条件で絞り込んだものを、本文の意味の近い順に 50 件まで返す（score が類似度）。
+                語が分からないときに使う。利用者が意味検索を設定しているときだけ使える。order とは一緒に使えない。
         """
         return tools.search(root, words, text, kind, tags, exclude_tags, any_tag, attrs, under, after, before,
-                            min_size, max_size, folders, limit, untagged, direct_only, offset, order)
+                            min_size, max_size, folders, limit, untagged, direct_only, offset, order, meaning)
 
     @server.tool(annotations=read_only)
     @guarded

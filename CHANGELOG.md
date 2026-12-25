@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Search by meaning (experimental, off unless `[semantic] model` names an ollama embedding model):
+  `tag-keeper embed`, `search --meaning`, a field on the search page and `meaning` in the MCP
+  `search` tool. Roots with `allow_cloud = false` are never sent to a model outside your network.
+
 ### Fixed
 
 - A plan no longer stops half-way (and creating one no longer fails) when a folder on the way has

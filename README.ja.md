@@ -95,6 +95,8 @@ $ tag-keeper report ~/CloudSync/OneDrive   # クラウドに置く価値が薄�
 $ tag-keeper extract                       # 書類の本文を取り出して、全文検索の索引に入れる
 $ tag-keeper search --text 請求書          # 名前・本文（--text）・種類・タグで探す
 $ tag-keeper search --kind pdf --untagged --order mtime   # タグの無い PDF を、更新の新しい順に
+$ tag-keeper embed                         # 使うときだけ: 意味で探すための索引を作る（[semantic] model が必要）
+$ tag-keeper search --meaning "強風で家が傷んだときにお金は出るか"
 ```
 
 - **scan** は、すべてのファイルとフォルダのパス・サイズ・更新日時・inode を記録します。
@@ -329,7 +331,7 @@ $ claude mcp add -s user tag-keeper -- tag-keeper --config ~/my.toml mcp   # 設
 | ツール | すること |
 |---|---|
 | `list_roots` | ルートの名前・場所・ファイル数・最後の走査 |
-| `search` | 名前・本文・種類・タグ・属性・場所・日付・大きさで探す（Web の画面の検索と同じ条件）。`untagged` でタグ無しだけ、`direct_only` で直接付けたタグだけで判定。`order`（`mtime`・`added`）で全ルートを通して新しい順に並べる。多いときは `offset`（結果の `next_offset`）で続きを読む |
+| `search` | 名前・本文・種類・タグ・属性・場所・日付・大きさで探す（Web の画面の検索と同じ条件）。`untagged` でタグ無しだけ、`direct_only` で直接付けたタグだけで判定。`order`（`mtime`・`added`）で全ルートを通して新しい順に並べる。多いときは `offset`（結果の `next_offset`）で続きを読む。`[semantic]` を設定していれば、`meaning` で意味の近い順に並べる |
 | `get_item` | 1件の詳細（直接付いた・継承したタグと属性、関係、同じ内容のファイル。フォルダなら直下の一覧） |
 | `read_text` | 抽出した本文（PDF・Office 文書・OCR・書き起こし）を読む |
 | `list_tags` | 既存のタグ（直接付けた件数と、フォルダからの継承を含めて効いているファイルの数・別名・親）、属性の定義、保存した検索 |
@@ -390,6 +392,23 @@ ocr_lang = "jpn+eng"                 # tesseract の言語（縦書きも読む�
 ocr_pages = 3                        # OCR にかける PDF のページ数（先頭から）
 max_chars = 50000                    # 1ファイルから保存する本文の上限（文字数）
 max_mb = 200                         # これより大きいファイルは読まない（MB）
+```
+
+意味で探す機能（試験的。既定では使いません）。埋め込みのモデルを指定すると、全文検索の索引に入っている本文を、ollama（`[organize] ollama_url`）で埋め込みます。
+`tag-keeper embed` で作れるほか、`serve` を動かしている間は裏で進みます。
+`search --meaning`・検索の画面の欄・MCP の `search` の `meaning` で、ほかの条件で絞り込んだものを意味の近い順に 50 件まで並べます。
+入力した語をすべて含む書類は先に出すので、番号や固有名でも探せます。
+索引はカタログの中に置き、モデルや下の設定を変えると作り直します。`tag-keeper embed --clear` で消せます。
+`allow_cloud = false` のルートの内容は、クラウドのモデルや、手元のネットワークの外にある ollama へは送りません。
+
+```toml
+[semantic]
+model = ""                           # 例: "embeddinggemma-2:270m"（先に `ollama pull` しておく）。"" なら使わない
+chunk_chars = 800                    # 本文をこの文字数ほどに分けて埋め込む
+chunk_overlap = 100                  # 前の文章と重ねる文字数
+max_chunks = 20                      # 1ファイルから埋め込む文章の数（先頭から）
+query_prompt = ""                    # 空なら、知っているモデルは公式の書き方。書くときは {text} を入れる
+document_prompt = ""
 ```
 
 同期クライアントとの連携は、ルートごとに設定します。
@@ -477,7 +496,7 @@ API キーは `anthropic_key_file` のファイルか、環境変数 `TAG_KEEPER
    移動をまたぐ版の履歴、書き出しと読み込み（済み）
 3. **内容の抽出** — 全文検索のための本文と OCR、音声・動画の書き起こし、モデルによる書類の読み取りと画像の説明（確認の画面つき）（済み）
 4. **配置と構造** — 受け皿の提案、フォルダの型とディレクトリカード、構造の見直し、スナップショットの見張り、定期レポート（済み）
-5. **これから検討** — 意味検索、保存した検索の仮想フォルダ（WebDAV）、手元に置かないクラウドの API での走査、ルートをまたぐ移動
+5. **これから検討** — 画像の意味検索（文章は試験的に対応）、保存した検索の仮想フォルダ（WebDAV）、手元に置かないクラウドの API での走査、ルートをまたぐ移動
 
 ## ライセンス
 

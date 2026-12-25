@@ -294,6 +294,7 @@ const I18N_EN = {
   '調べる': 'Check', 'スナップショットを読む': 'Reading snapshots',
   '中の本文を全文検索の索引に入れる（書き起こしも）': 'Add the text inside to the full-text index (transcripts too)', '{from} で入れない設定にしています': 'Turned off at {from}',
   // --- 検索（名前・本文・種類・タグ） ---
+  '意味の近いものを探す': 'Search by meaning', '近い順': 'Rank', '文で書くと、本文の意味が近い順に並べます（ほかの条件で絞り込んだ中から 50 件まで）': 'Write a sentence to rank documents by how close their text is in meaning (up to 50, among those that match the other conditions)',
   '検索': 'Search', '名前やフォルダで探す': 'Search names and folders', '本文に含む語': 'Words in the text', 'PDF・Office・テキストの本文から探します（文字の無いスキャンは OCR で読んだもの）': 'Searches the text of PDF, Office and text files (scans without text are read by OCR)',
   '種類': 'Kind', 'すべての種類': 'All kinds', '書類（PDF・Office・テキスト）': 'Documents (PDF, Office, text)', 'Office 文書': 'Office documents',
   'テキスト': 'Text', '画像': 'Images', '動画': 'Videos', '音声': 'Audio', '圧縮ファイル': 'Archives',

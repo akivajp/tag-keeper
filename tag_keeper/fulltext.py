@@ -189,6 +189,10 @@ def prune(conn: sqlite3.Connection, config: Config, *, keep_days: int = ORPHAN_D
         live = "SELECT sha256 FROM entries WHERE sha256 IS NOT NULL AND (gone_at IS NULL OR gone_at >= ?)"
         removed += conn.execute(f"DELETE FROM extracts WHERE sha256 NOT IN ({live})", (cutoff,)).rowcount
         conn.execute(f"DELETE FROM analyses WHERE sha256 NOT IN ({live})", (cutoff,))
+    # 意味検索の索引があれば、本文の消えたものを除く（消したはずの内容のベクトルを残さない）
+    from tag_keeper import semantic
+
+    semantic.prune(conn)
     if removed:
         log.info("要らなくなった本文を索引から消しました: %s 件", f"{removed:,}")
     return removed

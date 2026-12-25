@@ -66,6 +66,7 @@ from tag_keeper.config import (
 from tag_keeper.decisions import DecisionLog
 from tag_keeper.dirtypes import scan_exclusions
 from tag_keeper import fulltext as fulltext_mod
+from tag_keeper import organize as organize_mod
 from tag_keeper.fulltext import KINDS, Pending, app_data_names, find_entries, query_terms, run_pending, snippets
 from tag_keeper.hashing import hash_root
 from tag_keeper.locks import RootBusyError, root_lock
@@ -344,6 +345,47 @@ def cmd_extract(args: argparse.Namespace, config: Config) -> int:
     return 0
 
 
+def cmd_embed(args: argparse.Namespace, config: Config) -> int:
+    """抽出済みの本文を埋め込み、意味検索の索引を作る（[semantic] model を指定したときだけ）。"""
+    from tag_keeper import semantic
+
+    if args.clear:
+        semantic.clear(connect(args.db))
+        log.info("意味検索の索引を消しました")
+        return 0
+    if not semantic.enabled(config):
+        log.error("意味検索は使わない設定です（設定の [semantic] model に、ollama の埋め込みのモデルを指定してください）")
+        return 2
+    conn = connect(args.db)
+    if args.rebuild:
+        semantic.clear(conn)
+    status = 0
+    for rc in resolve_roots(config, args.roots):
+        if not semantic.root_allowed(config, rc):
+            log.warning("%s", semantic.not_allowed_message(config, rc))
+            continue
+        root_id = ensure_root(conn, rc.name, rc.path)
+        with Progress(TextColumn("{task.description}"), BarColumn(), MofNCompleteColumn(), TimeElapsedColumn(), TimeRemainingColumn(),
+                      TextColumn("[dim]{task.fields[current]}"), console=err_console) as progress:
+            task = progress.add_task(f"埋め込み: {rc.name}", total=None, current="")
+
+            def on_start(n: int) -> None:
+                log.info("本文を埋め込みます: %s  %s 件（%s）", rc.name, f"{n:,}", config.semantic.model)
+                progress.update(task, total=n)
+
+            def on_item(t: Any) -> None:
+                progress.update(task, advance=1, current=t.relpath[-50:])
+
+            try:
+                res = semantic.run_pending(conn, root_id, config, limit=args.limit, on_start=on_start, on_item=on_item)
+            except (organize_mod.OllamaError, semantic.SemanticError) as e:
+                log.error("埋め込みを中断しました（済んだ分は残り、次は続きから始めます）: %s", e)
+                return 2
+        log.info("埋め込みを終えました: %s  %s 件 / 失敗 %s", rc.name, f"{res.done:,}", f"{res.errors:,}")
+        status = status or int(res.errors > 0)
+    return status
+
+
 def cmd_transcribe(args: argparse.Namespace, config: Config) -> int:
     """音声・動画を書き起こして、全文検索の索引に入れる（faster-whisper が要る）。"""
     from tag_keeper import transcribe
@@ -471,9 +513,13 @@ def cmd_search(args: argparse.Namespace, config: Config) -> int:
     from tag_keeper.web.files import PathError, clean_relpath
     from tag_keeper.web.server import _attrs_match, _parse_attr_cond
 
-    if not (args.words or args.text or args.kind or args.tag or args.exclude or args.untagged or args.attr or args.under
+    meaning = (args.meaning or "").strip()
+    if meaning and args.order:
+        log.error("--meaning（意味の近い順）と --order は一緒に指定できません")
+        return 2
+    if not (args.words or args.text or meaning or args.kind or args.tag or args.exclude or args.untagged or args.attr or args.under
             or args.after or args.before or args.min_size is not None or args.max_size is not None or args.order):
-        log.error("探す条件（名前の語・--text・--kind・--tag・--untagged・--under・--order など）を1つ以上指定してください。一覧は --help で見られます")
+        log.error("探す条件（名前の語・--text・--meaning・--kind・--tag・--untagged・--under・--order など）を1つ以上指定してください。一覧は --help で見られます")
         return 2
     if args.untagged and args.tag:
         log.error("--untagged（タグなし）と --tag は一緒に指定できません")
@@ -523,8 +569,25 @@ def cmd_search(args: argparse.Namespace, config: Config) -> int:
         # 全ルートを通して新しい順にする（同じ日時は、ルート・パスの順のまま）
         col = "mtime_ns" if args.order == "mtime" else "first_seen"
         matched.sort(key=lambda m: m[2][col], reverse=True)
+    hits: dict[str, Any] = {}
+    if meaning:
+        from tag_keeper import semantic
+
+        for rc in resolve_roots(config, args.root or []):
+            if semantic.enabled(config) and not semantic.root_allowed(config, rc):
+                log.warning("%s", semantic.not_allowed_message(config, rc))
+        try:
+            hits = semantic.search(conn, config, meaning, (r["sha256"] for _, _, r in matched if not r["is_dir"]))
+        except (organize_mod.OllamaError, semantic.SemanticError) as e:
+            log.error("%s", e)
+            return 2
+        # ほかの条件で絞り込んだものを、意味の近い順に並べる（同じ内容のファイルは続けて出る）
+        matched = sorted((m for m in matched if m[2]["sha256"] in hits), key=lambda m: hits[m[2]["sha256"]].order)
     shown = matched[: max(args.limit, 0)]
-    snips = snippets(conn, [r["sha256"] for _, _, r in shown if r["sha256"]], terms) if terms else {}
+    if meaning:
+        snips = {sha: hit.snippet for sha, hit in hits.items()}
+    else:
+        snips = snippets(conn, [r["sha256"] for _, _, r in shown if r["sha256"]], terms) if terms else {}
     if args.json:
         # ほかのコマンドへ渡せるように、標準出力には JSON だけを出す
         items = [
@@ -535,6 +598,7 @@ def cmd_search(args: argparse.Namespace, config: Config) -> int:
                 # 直接付いたタグと、フォルダからの継承・親のタグを合わせたもの
                 "tags": sorted({t["tag"] for group in store.tags_of(name, p).values() for t in group}),
                 **({"snippet": snips[r["sha256"]]} if r["sha256"] in snips else {}),
+                **({"score": round(hits[r["sha256"]].score, 4)} if meaning else {}),
             }
             for name, p, r in shown
         ]
@@ -543,14 +607,14 @@ def cmd_search(args: argparse.Namespace, config: Config) -> int:
     table = Table(title="検索の結果")
     for col, just in (("ルート", "left"), ("パス", "left"), ("サイズ", "right"), ("更新日時", "left"), ("一致したところ", "left")):
         # 本文で探したときだけ、一致したところの列を出す
-        if terms or col != "一致したところ":
+        if terms or meaning or col != "一致したところ":
             # パスは省略（…）せず折り返す（そのまま写して使えるように）
             table.add_column(col, justify=just, overflow="fold")  # type: ignore[arg-type]
     for name, p, r in shown:
         mtime = datetime.fromtimestamp(r["mtime_ns"] / 1e9).strftime("%Y-%m-%d %H:%M")
         # ファイル名や本文の [ ] を、rich の書式として読ませない
         cells = [name, escape(p + ("/" if r["is_dir"] else "")), "" if r["is_dir"] else human_size(r["size"]), mtime]
-        table.add_row(*cells, *([escape(snips.get(r["sha256"] or "", ""))] if terms else []))
+        table.add_row(*cells, *([escape(snips.get(r["sha256"] or "", ""))] if terms or meaning else []))
     out_console.print(table)
     more = f"（うち {len(shown):,} 件を表示。--limit で増やせます）" if len(shown) < len(matched) else ""
     out_console.print(f"[dim]{len(matched):,} 件{more}[/dim]")
@@ -1255,6 +1319,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--retry-errors", action="store_true", help="前に読めなかったもの（時間切れ・壊れたファイル・書き起こしの失敗）を読み直す")
     p.set_defaults(func=cmd_extract)
 
+    p = sub.add_parser("embed", help="抽出済みの本文を埋め込み、意味検索の索引を作る（[semantic] model を指定したときだけ）")
+    p.add_argument("roots", nargs="*", metavar="ROOT", help="ルート名かフォルダのパス（省略時は全ルート）")
+    p.add_argument("--limit", type=int, default=None, help="この回に埋め込む件数の上限（ルートごと。新しいものから）")
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--rebuild", action="store_true", help="前の索引を消して、最初から作り直す")
+    g.add_argument("--clear", action="store_true", help="意味検索の索引を消す（作り直さない）")
+    p.set_defaults(func=cmd_embed)
+
     p = sub.add_parser("transcribe", help="音声・動画を書き起こして、全文検索の索引に入れる（faster-whisper が要る）")
     p.add_argument("roots", nargs="*", metavar="ROOT", help="ルート名かフォルダのパス（省略時は全ルート）")
     p.add_argument("--limit", type=int, default=None, help="この回に書き起こす件数の上限（新しいものから）")
@@ -1280,6 +1352,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("search", help="名前・本文・種類・タグで探す")
     p.add_argument("words", nargs="*", metavar="WORD", help="名前やフォルダに含む語（すべて含むもの）")
     p.add_argument("-t", "--text", default=None, help="本文に含む語（空白区切りで、すべて含むもの）")
+    p.add_argument("-m", "--meaning", metavar="TEXT", default=None,
+                   help="この文に意味の近い順に並べる（ほかの条件で絞り込んだ中から 50 件まで。設定の [semantic] model と embed での索引が要る）")
     p.add_argument("-k", "--kind", choices=sorted(KINDS), default=None, help="種類で絞り込む")
     p.add_argument("--tag", action="append", metavar="TAG", help="付いているタグ（複数指定可。フォルダのタグは配下にも効く）")
     p.add_argument("--not", dest="exclude", action="append", metavar="TAG", help="付いていないタグ（複数指定可）")

@@ -40,7 +40,7 @@ from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 
 import bottle
 
-from tag_keeper import __version__, dirtypes, history, media, officeview, organize, rules
+from tag_keeper import __version__, dirtypes, history, media, officeview, organize, rules, semantic
 from tag_keeper.dirtypes import scan_exclusions
 from tag_keeper.catalog import connect, ensure_root, last_scan, utcnow
 from tag_keeper.cloudlinks import OneDriveLinks
@@ -900,6 +900,8 @@ def create_app(
             "aliases": {a: c for c, d in dictionary.items() for a in d.get("aliases", [])},
             "attrs": store.attr_defs_list(),
             "searches": store.saved_searches(),
+            # 意味検索を使う設定のときだけ、検索の画面に欄を出す
+            **({"semantic": True} if semantic.enabled(config) else {}),
         }
 
     @app.post("/api/tags/alias")
@@ -1710,7 +1712,8 @@ def create_app(
         attr（属性。「名前」「名前=値」「名前>=値」など。フォルダの値は配下が継承する）、
         gone=1（今は無いものも含める）、collapse=1（同じ内容のファイルを1件にまとめる）、folders=1（フォルダも出す）、limit、
         order（並び順: 空ならパスの順、mtime は更新日時の新しい順、added はカタログに現れた日時の新しい順。
-        並び順を指定すれば、ほかの条件が無くても全件を並べる）、offset（先頭から飛ばす件数。続きを読むため）。
+        並び順を指定すれば、ほかの条件が無くても全件を並べる）、offset（先頭から飛ばす件数。続きを読むため）、
+        meaning（ほかの条件で絞り込んだものを、この文に意味の近い順に並べる。semantic.TOP 件まで。order とは一緒に使えない）。
         """
         # getall() などは値を latin-1 のまま返すので、UTF-8 に直した写しから読む（日本語の語とタグのため）
         uq = bottle.request.query.decode()
@@ -1733,6 +1736,11 @@ def create_app(
         order = uq.get("order", "")
         if order not in ORDERS:
             raise fail(400, f"並び順が不正です: {order}")
+        meaning = uq.get("meaning", "").strip()
+        if meaning and order:
+            raise fail(400, "意味の近い順と、ほかの並び順は一緒に指定できません")
+        if meaning and semantic.enabled(config) and not semantic.root_allowed(config, rc):
+            raise fail(400, semantic.not_allowed_message(config, rc))
 
         def number(key: str) -> int | None:
             raw = uq.get(key, "").strip()
@@ -1751,7 +1759,7 @@ def create_app(
         offset = max(0, number("offset") or 0)
         after, before = uq.get("after", "").strip(), uq.get("before", "").strip()
         min_size, max_size = number("min_size"), number("max_size")
-        if not (include or exclude or words or text or kind or under or after or before or min_size is not None
+        if not (include or exclude or words or text or meaning or kind or under or after or before or min_size is not None
                 or max_size is not None or conds or untagged or order):
             raise fail(400, "探す条件を入れてください")
         terms = query_terms(text)
@@ -1790,8 +1798,17 @@ def create_app(
                         copies[p] = []
                     kept.append(p)
                 paths = kept
+            hits: dict[str, semantic.Hit] = {}
+            if meaning:
+                try:
+                    hits = semantic.search(conn, config, meaning, (info[p]["sha256"] for p in paths if not info[p]["is_dir"]))
+                except semantic.SemanticError as e:
+                    raise fail(400, str(e)) from None
+                except OllamaError as e:
+                    raise fail(502, str(e)) from None
+                paths = sorted((p for p in paths if info[p]["sha256"] in hits), key=lambda p: hits[info[p]["sha256"]].order)
             shown = paths[offset : offset + limit]
-            snips = snippets(conn, [info[p]["sha256"] for p in shown if info[p]["sha256"]], terms) if terms else {}
+            snips = {sha: hit.snippet for sha, hit in hits.items()} if meaning else snippets(conn, [info[p]["sha256"] for p in shown if info[p]["sha256"]], terms) if terms else {}
         finally:
             conn.close()
         return {
@@ -1811,6 +1828,7 @@ def create_app(
                     "snippet": snips.get(info[path]["sha256"] or "", ""),
                     "gone_at": info[path]["gone_at"],
                     "copies": copies.get(path, []),
+                    **({"score": round(hits[info[path]["sha256"]].score, 4)} if meaning else {}),
                 }
                 for path in shown
             ],
@@ -2537,6 +2555,9 @@ def serve(
     # 新しい書類・画像を裏で読み取る（[ai] auto = true のときだけ動く。設定を変えれば再起動なしで始まる）
     settings.analyzer = AnalyzeWorker(settings.db_path, settings.config)
     settings.analyzer.start()
+    # 抽出済みの本文を裏で埋め込み、意味検索の索引を作る（[semantic] model を指定したときだけ動く）
+    embedder = semantic.EmbedWorker(settings.db_path, settings.config)
+    embedder.start()
     # 新しい音声・動画を裏で書き起こす（[transcribe] auto = true で、faster-whisper があるときだけ動く）
     from tag_keeper.transcribe import TranscribeWorker
 
@@ -2551,5 +2572,6 @@ def serve(
         settings.extractor.stop()
         settings.analyzer.stop()
         settings.transcriber.stop()
+        embedder.stop()
         server.server_close()
     return 0
