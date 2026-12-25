@@ -228,6 +228,17 @@ def build_folder_index(
     return FolderIndex([Folder(d, sorted(ns), card_text(d)) for d, ns in sorted(names.items())], all_dirs)
 
 
+def valid_date(text: str) -> str | None:
+    """モデルが答えた日付（YYYYMMDD）を確かめる。暦に無い日付（月日が分からないときの 20250000 など）は None。"""
+    if not re.fullmatch(r"(19|20)\d{6}", text):
+        return None
+    try:
+        dt.date(int(text[:4]), int(text[4:6]), int(text[6:]))
+    except ValueError:
+        return None
+    return text
+
+
 def adjust_dated_folder(dest: str, date: str | None, known: set[str]) -> tuple[str, str]:
     """移動先のパスに年・月があれば、書類の日付の年・月のフォルダに置き換える。
 
@@ -917,8 +928,7 @@ def suggest_file(
     out = ollama_generate(config, prompt, second_image)
     sug.new_name = clean_name(str(out.get("new_name") or ""), item.relpath)
     sug.title = str(out.get("title") or "")
-    date = str(out.get("date") or "")
-    sug.date = date if re.fullmatch(r"(19|20)\d{6}", date) else None
+    sug.date = valid_date(str(out.get("date") or ""))
     sug.date_source = str(out.get("date_source") or "")
     sug.summary = str(out.get("summary") or "")
     sug.doc_type = str(out.get("doc_type") or "")

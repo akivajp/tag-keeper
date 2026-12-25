@@ -56,6 +56,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With `[extract] ocr_images = true`, photos without text are described as images again (they were
   sent to the model as empty documents), and reading an image again updates its description in
   the full-text index.
+- A date that does not exist in the model's answer (`20250000` when it does not know the month) is
+  ignored instead of suggesting a new folder like `2025年00月`.
 
 ## [0.28.0] - 2026-12-23
 

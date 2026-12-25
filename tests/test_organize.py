@@ -147,3 +147,22 @@ def test_extract_office_and_text(tmp_path: Path) -> None:
     img = write(tmp_path / "c.jpg", b"\xff\xd8fake")
     assert extract(img).method == "image" and extract(img, use_images=False).method == "none"
     assert extract(write(tmp_path / "d.bin", b"\x00")).method == "none"
+
+
+def test_dates_that_do_not_exist_are_not_used_for_the_destination(
+    conn: sqlite3.Connection, root_id: int, tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """月日が分からないモデルが 20250000 と答えても、「2025年00月」のフォルダを提案しない。"""
+    write(tree / "領収書" / "2022年" / "2022年08月" / "解約精算書.pdf", b"x")
+    scan_root(conn, root_id, tree, SAFETY)
+
+    def generate(config: OrganizeConfig, prompt: str, image: bytes | None = None, **_: Any) -> dict[str, Any]:
+        if "移動先の候補" not in prompt:
+            return {"title": "解約精算書", "doc_type": "領収書"}
+        n = next(line.split(":")[0] for line in prompt.splitlines() if "2022年08月 ／" in line)
+        return {"date": "20250000", "new_name": "解約精算書", "destinations": [{"index": int(n)}], "tags": []}
+
+    monkeypatch.setattr(organize, "ollama_generate", generate)
+    monkeypatch.setattr(organize, "check_ollama", lambda config: None)
+    [sug] = organize.run_suggestions(conn, root_id, tree, OrganizeConfig(), [], only=["99_Inbox/未整理のドキュメント/解約精算書.txt"])
+    assert (sug.date, [d["relpath"] for d in sug.destinations]) == (None, ["領収書/2022年/2022年08月"])
