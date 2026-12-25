@@ -1093,3 +1093,41 @@ def test_plans_made_at_the_same_moment_get_different_ids(root: Path, tmp_path: P
     assert [op.path for op in load_plan(plans / "p1.toml").ops] == ["b.tmp"]
     assert [op.path for op in load_plan(path).ops] == ["a.tmp"]
     assert sorted(p.name for p in plans.iterdir()) == ["p1-3.toml", "p1.toml"]
+
+
+def test_quarantining_something_renamed_before_a_scan_keeps_its_tags(
+    conn: sqlite3.Connection, root_id: int, tree: Path, tmp_path: Path
+) -> None:
+    """ツールの外で改名し、走査しないうちに隔離しても、タグは前のパスに残らず、取り消しで今のパスに戻る。"""
+    scan_root(conn, root_id, tree, SAFETY)
+    tags = TagStore(tmp_path / "tags")
+    tags.add("test", ["docs/report.pdf"], "大事")
+    tags.add("test", ["Documents/DMMGames/a.dat"], "遊び")
+    (tree / "docs" / "report.pdf").rename(tree / "docs" / "renamed.pdf")
+    (tree / "Documents" / "DMMGames").rename(tree / "games")
+    plan = Plan("p", "test", tree, "", [_delete_op(tree, "docs/renamed.pdf"), _delete_op(tree, "games")])
+    dirs = {"quarantine_dir": tmp_path / "q", "journal_dir": tmp_path / "j"}
+    assert len(apply_plan(conn, plan, **dirs, snapshot=None, tags=tags).done) == 2
+    # 前のパスに来た別のファイルに、タグが付かない
+    write(tree / "docs" / "report.pdf", "another file")
+    assert tags.items_with("大事") == [] and tags.items_with("遊び") == []
+    scan_root(conn, root_id, tree, SAFETY)
+    undo_plan(conn, "p", journal_dir=tmp_path / "j", snapshot=None, tags=tags)
+    tags.follow_moves("test", scan_root(conn, root_id, tree, SAFETY).moves)
+    assert tags.items_with("大事") == [("test", "docs/renamed.pdf")]
+    assert tags.items_with("遊び") == [("test", "games/a.dat")]
+    assert {"docs/renamed.pdf", "docs/report.pdf", "games/a.dat", "games/sub/b.dat"} <= live_paths(conn, root_id)
+
+
+def test_quarantining_a_copy_does_not_take_the_tags_of_the_original(
+    conn: sqlite3.Connection, root_id: int, tree: Path, tmp_path: Path
+) -> None:
+    """走査していないハードリンクや写しを隔離しても、元のファイルのタグは動かさない。"""
+    scan_root(conn, root_id, tree, SAFETY)
+    tags = TagStore(tmp_path / "tags")
+    tags.add("test", ["docs/report.pdf"], "大事")
+    os.link(tree / "docs" / "report.pdf", tree / "docs" / "link.pdf")
+    plan = Plan("p", "test", tree, "", [_delete_op(tree, "docs/link.pdf")])
+    assert apply_plan(conn, plan, quarantine_dir=tmp_path / "q", journal_dir=tmp_path / "j", snapshot=None, tags=tags).done
+    assert tags.items_with("大事") == [("test", "docs/report.pdf")]
+    assert "docs/report.pdf" in live_paths(conn, root_id)

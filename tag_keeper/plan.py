@@ -1003,6 +1003,29 @@ def _relocate_in_catalog(conn: sqlite3.Connection, root_id: int, old: str, new: 
             record_move(conn, root_id, int(row["id"]), old, new, is_dir, source, now)
 
 
+def _catch_up_rename(conn: sqlite3.Connection, plan: Plan, op: PlanOp, root_id: int, tags: TagStore | None) -> None:
+    """ツールの外で改名・移動した後、まだ走査していないものを隔離するとき、先にカタログとタグを今のパスへ追従させる。
+
+    追従させないと、タグが前のパスに残る（取り消しても戻らず、後で同じパスに来た別のファイルに付いてしまう）。
+    隔離した後の走査では、もう今のパスに実体が無いので、移動と見分けられない。
+    """
+    find = "SELECT relpath, size, mtime_ns FROM entries WHERE root_id = ? AND gone_at IS NULL AND"
+    if conn.execute(f"{find} relpath = ?", (root_id, op.path)).fetchone() is not None:
+        return
+    rows = conn.execute(f"{find} inode = ? AND is_dir = ?", (root_id, op.inode, int(op.is_dir))).fetchall()
+    if len(rows) != 1:
+        return
+    old = str(rows[0]["relpath"])
+    # inode は使い回されるので、ファイルは大きさと更新日時も同じものだけ。前のパスに何かあるなら、改名とは言えない
+    if not op.is_dir and (rows[0]["size"], rows[0]["mtime_ns"]) != (op.size, op.mtime_ns):
+        return
+    if os.path.lexists(plan.root_path / old):
+        return
+    _relocate_in_catalog(conn, root_id, old, op.path, op.is_dir, "scan", op.inode)
+    if tags is not None:
+        tags.follow_moves(plan.root, [(old, op.path)])
+
+
 def _quarantine_one(
     conn: sqlite3.Connection,
     plan: Plan,
@@ -1054,6 +1077,7 @@ def _quarantine_one(
     )
     detached: dict[str, Any] = {}
     try:
+        _catch_up_rename(conn, plan, op, root_id, tags)
         if tags is not None:
             for key, detach in (
                 ("tags", tags.detach_under),
