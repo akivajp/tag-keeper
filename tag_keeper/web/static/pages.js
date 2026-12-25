@@ -1220,7 +1220,8 @@ async function pageTags(main, params) {
     }
     const active = searchQuery(state).toString() === new URLSearchParams(sv.query).toString();
     return h('div', { class: `tag-row ${active ? 'included' : ''}` },
-      h('a', { class: 'tag-pick', href: `#/search?${sv.query}` }, h('span', { class: 'mark' }, '★'), h('span', { class: 'tag-name', translate: 'no' }, sv.name)),
+      // 件数を数えたのと同じルートで開く
+      h('a', { class: 'tag-pick', href: `#/search?${sv.query}${rootParam ? `&root=${enc(rootParam)}` : ''}` }, h('span', { class: 'mark' }, '★'), h('span', { class: 'tag-name', translate: 'no' }, sv.name)),
       count,
       h('button', { class: 'chip-x', title: t('保存した検索を消す'), onclick: async () => { try { await api('/api/searches', { name: sv.name, op: 'delete' }); app.render(); } catch (e) { toast(e.message, 'danger'); } } }, '🗑'));
   }) : h('p', { class: 'muted small' }, t('条件を入れて「この条件を保存」を押すと、作業リストとしてここに並びます。')));

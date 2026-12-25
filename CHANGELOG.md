@@ -60,6 +60,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ignored instead of suggesting a new folder like `2025年00月`.
 - **Suggest again** in the web UI waits for the new suggestion (or shows why it failed) instead of
   showing the previous one again.
+- A saved search opens in the root being searched, the one its count is for, instead of always in
+  the first root.
 
 ## [0.28.0] - 2026-12-23
 
