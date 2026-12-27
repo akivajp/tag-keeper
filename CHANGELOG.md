@@ -75,6 +75,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `dest`.
 - `usage` shows the cost of Claude Opus 5.6 and Sonnet 5.6, and both get the API's server-side
   fallback when a request is declined by mistake, like the models before them.
+- Screen readers announce which file each checkbox of the file browser selects and how wide the
+  panes are, and links are a little darker to be easier to read.
+
 
 ## [0.28.0] - 2026-12-23
 

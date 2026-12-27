@@ -57,9 +57,12 @@ function splitPane(key, left, right, defaultPct = 55) {
   const clamp = (v) => Math.min(80, Math.max(20, v));
   let pct = clamp(Number(loadLocal(storeKey, defaultPct)) || defaultPct);
   const box = h('div', { class: `browse split-${key}` });
-  const apply = () => box.style.setProperty('--split', `${pct}%`);
+  const apply = () => {
+    box.style.setProperty('--split', `${pct}%`);
+    handle.setAttribute('aria-valuenow', String(Math.round(pct)));
+  };
   const handle = h('div', {
-    class: 'splitter', role: 'separator', tabindex: '0', 'aria-orientation': 'vertical',
+    class: 'splitter', role: 'separator', tabindex: '0', 'aria-orientation': 'vertical', 'aria-valuemin': '20', 'aria-valuemax': '80',
     title: t('ドラッグで幅を変える（ダブルクリックで元に戻す）'),
   });
   handle.addEventListener('pointerdown', (e) => {
@@ -219,7 +222,7 @@ async function pageBrowse(main, root, path, params) {
     setChildren(tableBody, [...dirs, ...files].map((e) => {
       const rel = joinPath(path, e.name);
       const box = h('input', {
-        type: 'checkbox', disabled: !live, checked: selected.has(rel),
+        type: 'checkbox', disabled: !live, checked: selected.has(rel), 'aria-label': e.name,
         onchange: (ev) => { if (ev.target.checked) selected.add(rel); else selected.delete(rel); updateSel(); },
       });
       const name = e.is_dir
