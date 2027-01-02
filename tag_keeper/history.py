@@ -37,7 +37,11 @@ class HistoryError(RuntimeError):
 
 def snapshots_for(path: Path) -> tuple[Any, list[Any]]:
     """path を含む btrfs のマウントと、そこにあるスナップショットの一覧（古い順）を返す。"""
-    mount = bt_mounts.find_containing_mount(str(path))
+    try:
+        mount = bt_mounts.find_containing_mount(str(path))
+    except FileNotFoundError as e:
+        # /proc の無い OS（macOS など）には btrfs も無い
+        raise HistoryError("この環境では版の履歴を使えません（Linux の btrfs が必要です）") from e
     if mount is None:
         raise HistoryError(f"btrfs のマウントの中にありません: {path}")
     key = mount.mount_point

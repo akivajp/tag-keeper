@@ -314,5 +314,7 @@ def test_nfc_and_nfd_twins_are_not_confused(tools: AgentTools, root: Path) -> No
     nfd = unicodedata.normalize("NFD", "ガイド.txt")
     write(root / "ガイド.txt", "nfc")
     write(root / nfd, "nfd")
+    if len([p for p in root.iterdir() if unicodedata.normalize("NFC", p.name) == "ガイド.txt"]) != 2:
+        pytest.skip("表記だけが違う名前を区別しないファイルシステム（macOS など）")
     tools.delete_items("data", ["ガイド.txt"])
     assert (root / nfd).read_text(encoding="utf-8") == "nfd" and not (root / "ガイド.txt").exists()

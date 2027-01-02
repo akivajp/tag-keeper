@@ -387,8 +387,11 @@ def test_names_that_are_not_utf8_are_skipped_without_failing_the_scan(
     """UTF-8 として読めない名前（CP932 の名前のまま展開した zip の中身など）があっても、走査全体は止めない。"""
     write(root / "ok.txt", "ok")
     bad = os.fsencode(root) + b"/" + "請求書.pdf".encode("cp932")
-    with open(bad, "wb") as f:
-        f.write(b"x")
+    try:
+        with open(bad, "wb") as f:
+            f.write(b"x")
+    except OSError:
+        pytest.skip("UTF-8 でない名前を作れないファイルシステム（macOS など）")
     res = scan_root(conn, root_id, root, SAFETY)
     assert res.added == 1 and live_paths(conn, root_id) == {"ok.txt"}
 

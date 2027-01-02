@@ -50,15 +50,21 @@ def disk_relpath(base: Path, rel: str) -> str:
     parts = rel.split("/") if rel else []
     here = base
     for i, part in enumerate(parts):
-        if not part.isascii() and not os.path.lexists(here / part):
+        if not part.isascii():
             key = unicodedata.normalize("NFC", part)
             try:
-                same = [n for n in os.listdir(here) if unicodedata.normalize("NFC", n) == key]
+                names = os.listdir(here)
             except OSError:
-                break
-            if len(same) != 1:
-                break
-            parts[i] = same[0]
+                # 一覧は読めなくても、中へ入れるフォルダなら続ける
+                if not os.path.lexists(here / part):
+                    break
+                names = [part]
+            # macOS では別の表記でも「ある」と答えるので、有無ではなく一覧にある名前そのものと比べる
+            if part not in names:
+                same = [n for n in names if unicodedata.normalize("NFC", n) == key]
+                if len(same) != 1:
+                    break
+                parts[i] = same[0]
         here = here / parts[i]
     return "/".join(parts)
 

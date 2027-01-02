@@ -9,7 +9,9 @@ import datetime as dt
 import sqlite3
 from pathlib import Path
 
+import pytest
 from conftest import write
+from tag_keeper import history
 from tag_keeper.catalog import record_move
 from tag_keeper.config import SafetyConfig
 from tag_keeper.history import Segment, _in, lineage
@@ -61,3 +63,14 @@ def test_snapshot_belongs_to_the_right_segment() -> None:
     assert _in(old, before) and not _in(old, after)
     assert _in(new, after) and not _in(new, before)
     assert _in(new, None) and not _in(old, None)
+
+
+def test_history_without_proc_is_reported_plainly(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """/proc の無い OS（macOS など）では、ファイルが無いというエラーではなく HistoryError にする。"""
+
+    def missing(_target: str) -> None:
+        raise FileNotFoundError(2, "No such file or directory", "/proc/self/mountinfo")
+
+    monkeypatch.setattr(history.bt_mounts, "find_containing_mount", missing)
+    with pytest.raises(history.HistoryError, match="btrfs"):
+        history.snapshots_for(tmp_path)

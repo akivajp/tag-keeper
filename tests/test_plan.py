@@ -505,7 +505,11 @@ def test_move_onto_a_name_that_differs_only_in_case_is_refused(
     assert fp is not None
     plan = Plan(id="m2", root="test", root_path=root, created_at="t")
     plan.ops = [PlanOp(ACTION_MOVE, "A/Report.pdf", False, fp.files, fp.size, fp.inode, fp.mtime_ns, "整理", "test", dest="B/Report.pdf")]
-    assert run_apply(conn, plan, tmp_path).skipped[0].detail == "移動先に大文字・小文字だけが違う名前のものがある"
+    # 大文字・小文字を区別しないファイルシステム（macOS など）では、同じ名前のものとして断る
+    same_name = (root / "B" / "Report.pdf").exists()
+    expected = "移動先に同じ名前のものがある" if same_name else "移動先に大文字・小文字だけが違う名前のものがある"
+    assert run_apply(conn, plan, tmp_path).skipped[0].detail == expected
+    assert (root / "B" / "report.pdf").read_text(encoding="utf-8") == "theirs"
     # 大文字・小文字だけの改名（自分自身）は許す
     assert rules.case_conflict(root, "A/report.pdf", "A/Report.pdf") is None
     assert rules.case_conflict(root, "b/new.pdf") == "B"

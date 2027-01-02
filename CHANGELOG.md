@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- On macOS, files with an NFD name are found in the catalog when the MCP server or the CLI is given
+  the NFC form.
+- Where version history is not available (no `/proc`, as on macOS), the web UI says so instead of showing a
+  raw error.
+
+### Changed
+
+- The tests also run on macOS in CI.
+
 ## [0.28.1] - 2026-12-27
 
 ### Fixed
