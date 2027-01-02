@@ -306,7 +306,8 @@ def test_nfd_names_can_be_given_in_nfc(tools: AgentTools, root: Path, tmp_path: 
     res = tools.delete_items("data", [nfc, nfd])
     assert not (root / nfd).exists()
     tools.undo_plan(res["plan_id"])
-    assert (root / nfd).exists() and not (root / nfc).exists()
+    # 有無ではなく一覧の名前を見る（macOS では、どちらの表記でも「ある」と答える）
+    assert [p.name for p in (root / "資料").iterdir()] == [unicodedata.normalize("NFD", "ガイド.txt")]
 
 
 def test_nfc_and_nfd_twins_are_not_confused(tools: AgentTools, root: Path) -> None:
